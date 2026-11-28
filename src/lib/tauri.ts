@@ -282,6 +282,13 @@ export const listSkillFiles = (skillId: string) =>
 export const readSkillFile = (skillId: string, relativePath: string) =>
   invoke<SkillFileContent>("read_skill_file", { skillId, relativePath });
 
+export const saveSkillFile = (
+  skillId: string,
+  relativePath: string,
+  content: string,
+  expectedContent: string,
+) => invoke<SkillFileContent>("save_skill_file", { skillId, relativePath, content, expectedContent });
+
 export const revealSkillFolder = (skillId: string) =>
   invoke<void>("reveal_skill_folder", { skillId });
 

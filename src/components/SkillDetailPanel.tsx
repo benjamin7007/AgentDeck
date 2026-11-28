@@ -13,6 +13,7 @@ import {
   Github,
   Globe,
   HardDrive,
+  Pencil,
   RefreshCw,
   RotateCcw,
   SquareTerminal,
@@ -29,6 +30,7 @@ import {
   getSkillSourceDiff,
   listSkillFiles,
   readSkillFile,
+  saveSkillFile,
   revealSkillFolder,
   type ManagedSkill,
   type Project,
@@ -52,12 +54,36 @@ import { SkillTagEditor } from "./SkillTagEditor";
 import { resolveRelativePath } from "../lib/relativeLink";
 import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { StatusBanner } from "./StatusBanner";
 
 type ContentTab = "local" | "diff" | "source" | "files";
+
+interface FileDraft {
+  path: string;
+  original: string;
+  value: string;
+  conflicted: boolean;
+}
+
+const draftsBySkill = new Map<string, FileDraft>();
+
+function toEditorText(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+function fromEditorText(value: string, original: string): string {
+  // Keep the line endings of CRLF files when saving from the textarea.
+  return original.includes("\r\n") && !original.replace(/\r\n/g, "").includes("\n")
+    ? value.replace(/\n/g, "\r\n")
+    : value;
+}
 
 interface Props {
   skill: ManagedSkill | null;
   onClose: () => void;
+  initialContentTab?: "local" | "files";
+  onFilesSaved?: () => void;
   tools?: ToolInfo[];
   toolToggles?: SkillToolToggle[] | null;
   togglingTool?: string | null;
@@ -91,12 +117,14 @@ interface Props {
 
 export function SkillDetailPanel(props: Props) {
   if (!props.skill) return null;
-  return <SkillDetailPanelContent {...props} skill={props.skill} />;
+  return <SkillDetailPanelContent key={props.skill.id} {...props} skill={props.skill} />;
 }
 
 function SkillDetailPanelContent({
   skill,
   onClose,
+  initialContentTab = "local",
+  onFilesSaved,
   tools,
   toolToggles,
   togglingTool,
@@ -121,8 +149,8 @@ function SkillDetailPanelContent({
   onRemoveTag,
 }: Props & { skill: ManagedSkill }) {
   const { t, i18n } = useTranslation();
-  const [requestedTab, setContentTab] = useState<ContentTab>("local");
-  const [openFilePath, setOpenFilePath] = useState<string | null>(null);
+  const [requestedTab, setContentTab] = useState<ContentTab>(() => draftsBySkill.has(skill.id) ? "files" : initialContentTab);
+  const [openFilePath, setOpenFilePath] = useState<string | null>(() => draftsBySkill.get(skill.id)?.path ?? null);
   const [doc, setDoc] = useState<SkillDocument | null>(null);
   // Each result remembers the version it was fetched for. An update, or a
   // check that finds a new revision, changes the version: stale results stop
@@ -135,6 +163,11 @@ function SkillDetailPanelContent({
     path: string;
     content: SkillFileContent | null;
   } | null>(null);
+  const [fileDraft, setFileDraft] = useState<FileDraft | null>(() => draftsBySkill.get(skill.id) ?? null);
+  const [editorBusy, setEditorBusy] = useState<"saving" | "reloading" | null>(null);
+  const [fileRevision, setFileRevision] = useState(0);
+  const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
+  const editRequestedPath = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tagEditing, setTagEditing] = useState(false);
   const [tagValue, setTagValue] = useState("");
@@ -152,7 +185,7 @@ function SkillDetailPanelContent({
     !supportsSourceDiff && (requestedTab === "diff" || requestedTab === "source")
       ? "local"
       : requestedTab;
-  const localDocVersion = `${skill.id}:${skill.updated_at}`;
+  const localDocVersion = `${skill.id}:${skill.updated_at}:${fileRevision}`;
   const sourceVersion = [
     skill.id,
     skill.updated_at,
@@ -161,6 +194,7 @@ function SkillDetailPanelContent({
     skill.source_ref_resolved ?? "",
     skill.source_revision ?? "",
     skill.remote_revision ?? "",
+    fileRevision,
   ].join(":");
 
   useEffect(() => {
@@ -237,6 +271,11 @@ function SkillDetailPanelContent({
   const files = filesResult?.files ?? null;
   const filesFailed = filesResult !== null && filesResult.files === null;
   const openFileListed = openFilePath !== null && !!files?.some((f) => f.relative_path === openFilePath);
+  const currentFile = fileResult?.path === openFilePath ? fileResult : null;
+  const dirty = fileDraft !== null && fileDraft.value !== toEditorText(fileDraft.original);
+  const fileConflict = fileDraft !== null && (fileDraft.conflicted ||
+    (filesResult?.files != null && filesResult.version === localDocVersion && !openFileListed) ||
+    (currentFile !== null && (currentFile.content?.content_kind !== "text" || currentFile.content.text !== fileDraft.original)));
 
   useEffect(() => {
     fileRequestIdRef.current += 1;
@@ -246,19 +285,113 @@ function SkillDetailPanelContent({
     // `content: null` records a failed read.
     readSkillFile(skillId, openFilePath)
       .then((content) => {
-        if (requestId === fileRequestIdRef.current) setFileResult({ path: openFilePath, content });
+        if (requestId !== fileRequestIdRef.current) return;
+        setFileResult({ path: openFilePath, content });
+        if (editRequestedPath.current === openFilePath) {
+          editRequestedPath.current = null;
+          if (content.content_kind === "text" && content.text != null) {
+            setFileDraft({ path: openFilePath, original: content.text, value: toEditorText(content.text), conflicted: false });
+          }
+        }
       })
       .catch(() => {
-        if (requestId === fileRequestIdRef.current) setFileResult({ path: openFilePath, content: null });
+        if (requestId !== fileRequestIdRef.current) return;
+        setFileResult({ path: openFilePath, content: null });
+        if (editRequestedPath.current === openFilePath) editRequestedPath.current = null;
       });
   }, [contentTab, openFilePath, openFileListed, skillId, localDocVersion]);
+
+  function updateFileDraft(next: FileDraft | null) {
+    // Keep unsaved work when sidebar navigation unmounts the sheet.
+    if (next && next.value !== toEditorText(next.original)) {
+      draftsBySkill.set(skillId, next);
+    } else {
+      draftsBySkill.delete(skillId);
+    }
+    setFileDraft(next);
+  }
+
+  function confirmIfDirty(action: () => void) {
+    if (editorBusy) return;
+    if (dirty) setPendingDiscard(() => action);
+    else action();
+  }
+
+  function leaveEditor(action: () => void) {
+    confirmIfDirty(() => {
+      updateFileDraft(null);
+      editRequestedPath.current = null;
+      action();
+    });
+  }
+
+  function openFile(path: string | null) {
+    leaveEditor(() => setOpenFilePath(path));
+  }
+
+  async function reloadEditingFile() {
+    if (!fileDraft) return;
+    fileRequestIdRef.current += 1;
+    setEditorBusy("reloading");
+    try {
+      const file = await readSkillFile(skillId, fileDraft.path);
+      if (file.content_kind !== "text" || file.text == null) throw new Error();
+      setFileResult({ path: fileDraft.path, content: file });
+      if (draftsBySkill.get(skillId) === fileDraft) draftsBySkill.delete(skillId);
+      setFileDraft({ ...fileDraft, original: file.text, value: toEditorText(file.text), conflicted: false });
+    } catch {
+      toast.error(t("mySkills.fileEditor.reloadError", { defaultValue: "Could not reload the file." }));
+    } finally {
+      setEditorBusy(null);
+    }
+  }
+
+  async function saveEditingFile() {
+    if (!fileDraft || !dirty || editorBusy || fileConflict) return;
+    setEditorBusy("saving");
+    try {
+      const content = await saveSkillFile(skillId, fileDraft.path, fromEditorText(fileDraft.value, fileDraft.original), fileDraft.original);
+      setFileResult({ path: fileDraft.path, content });
+      setFileRevision((current) => current + 1);
+      if (draftsBySkill.get(skillId) === fileDraft) draftsBySkill.delete(skillId);
+      setFileDraft(null);
+      toast.success(t("mySkills.fileEditor.saved", { defaultValue: "File saved" }));
+    } catch (error) {
+      const message = getErrorMessage(error, "");
+      if (message.startsWith("SKILL_FILE_CONFLICT")) {
+        const conflictedDraft = { ...fileDraft, conflicted: true };
+        if (draftsBySkill.get(skillId) === fileDraft) draftsBySkill.set(skillId, conflictedDraft);
+        setFileDraft(conflictedDraft);
+      } else {
+        toast.error(t("mySkills.fileEditor.saveError", { defaultValue: "Could not save the file." }), {
+          description: message || undefined,
+        });
+      }
+      return;
+    } finally {
+      setEditorBusy(null);
+    }
+    onFilesSaved?.();
+  }
+
+  async function copyFileDraft() {
+    if (!fileDraft) return;
+    try {
+      await clipboardWriteText(fromEditorText(fileDraft.value, fileDraft.original));
+      toast.success(t("mySkills.fileEditor.copied", { defaultValue: "Draft copied" }));
+    } catch {
+      toast.error(t("mySkills.fileEditor.copyError", { defaultValue: "Could not copy the draft." }));
+    }
+  }
 
   // Links resolve against the folder of the document they appear in. One
   // that climbs out of the skill keeps its written form, which no listed
   // file can match, so the Files tab reports it as not found.
   const openRelativeLink = (fromFile: string) => (path: string) => {
-    setOpenFilePath(resolveRelativePath(fromFile, path) ?? path);
-    setContentTab("files");
+    leaveEditor(() => {
+      setOpenFilePath(resolveRelativePath(fromFile, path) ?? path);
+      setContentTab("files");
+    });
   };
 
   const activeDoc = doc?.skill_id === skill.id ? doc : null;
@@ -446,10 +579,21 @@ function SkillDetailPanelContent({
         filesFailed={filesFailed}
         openFilePath={openFilePath}
         openFileListed={openFileListed}
-        fileContent={fileResult?.path === openFilePath ? fileResult.content : null}
-        fileFailed={fileResult?.path === openFilePath && fileResult.content === null}
-        onOpen={setOpenFilePath}
+        fileContent={currentFile?.content ?? null}
+        fileFailed={currentFile !== null && currentFile.content === null}
+        onOpen={openFile}
+        onEdit={(path, text) => setFileDraft({ path, original: text, value: toEditorText(text), conflicted: false })}
         onRelativeLink={openRelativeLink}
+        editor={fileDraft ? (
+          <SkillFileEditor
+            draft={fileDraft} dirty={dirty} conflicted={fileConflict} busy={editorBusy}
+            onChange={(value) => updateFileDraft({ ...fileDraft, value })}
+            onSave={saveEditingFile}
+            onCancel={() => leaveEditor(() => {})}
+            onCopy={copyFileDraft}
+            onReload={() => confirmIfDirty(() => { void reloadEditingFile(); })}
+          />
+        ) : null}
       />
     );
   } else if (loading) {
@@ -457,6 +601,16 @@ function SkillDetailPanelContent({
   } else {
     body = activeDoc ? (
       <DetailPaper>
+        <div className="mb-4 flex justify-end">
+          <button type="button" className="app-button-secondary" onClick={() => {
+            editRequestedPath.current = activeDoc.filename;
+            setOpenFilePath(activeDoc.filename);
+            setContentTab("files");
+          }}>
+            <Pencil className="size-4" aria-hidden="true" />
+            {t("mySkills.fileEditor.edit", { defaultValue: "Edit file" })}
+          </button>
+        </div>
         <SkillMarkdown content={activeDoc.content} onRelativeLink={openRelativeLink(activeDoc.filename)} />
       </DetailPaper>
     ) : (
@@ -477,10 +631,20 @@ function SkillDetailPanelContent({
       meta={meta}
       actions={actions}
       aside={aside}
-      onClose={onClose}
+      onClose={() => leaveEditor(onClose)}
     >
-      <SegmentedTabs className="mb-4" tabs={tabs} value={contentTab} onChange={setContentTab} />
+      <SegmentedTabs className="mb-4" tabs={tabs} value={contentTab} onChange={(tab) => {
+        if (tab !== contentTab) leaveEditor(() => setContentTab(tab));
+      }} />
       {body}
+      <ConfirmDialog
+        open={pendingDiscard !== null}
+        title={t("mySkills.fileEditor.discardTitle", { defaultValue: "Discard unsaved changes?" })}
+        message={t("mySkills.fileEditor.discardMessage", { defaultValue: "Your unsaved file edits will be lost." })}
+        confirmLabel={t("mySkills.fileEditor.discard", { defaultValue: "Discard changes" })}
+        onClose={() => setPendingDiscard(null)}
+        onConfirm={async () => { pendingDiscard?.(); }}
+      />
     </DetailSheet>
   );
 }
@@ -728,7 +892,9 @@ function SkillFilesView({
   fileContent,
   fileFailed,
   onOpen,
+  onEdit,
   onRelativeLink,
+  editor,
 }: {
   files: SkillFile[] | null;
   filesFailed: boolean;
@@ -737,17 +903,19 @@ function SkillFilesView({
   fileContent: SkillFileContent | null;
   fileFailed: boolean;
   onOpen: (path: string | null) => void;
+  onEdit: (path: string, text: string) => void;
+  editor: ReactNode;
   /** Builds the link handler for a document at the given skill-relative path. */
   onRelativeLink: (fromFile: string) => (path: string) => void;
 }) {
   const { t } = useTranslation();
 
-  if (filesFailed) return <DetailEmptyPaper icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
-  if (!files) return <DetailEmptyPaper loading text={t("common.loading")} />;
-
-  if (openFilePath !== null) {
+  const editableText = fileContent?.content_kind === "text" ? fileContent.text : null;
+  if (openFilePath !== null && (files || editor)) {
     let content: ReactNode;
-    if (!openFileListed) {
+    if (editor) {
+      content = editor;
+    } else if (!openFileListed) {
       content = <DetailEmptyState icon={FileX} text={t("mySkills.detail.fileNotFound")} />;
     } else if (fileFailed) {
       content = <DetailEmptyState icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
@@ -777,12 +945,20 @@ function SkillFilesView({
             <ArrowLeft className="h-4 w-4" />
           </button>
           <FilePath path={openFilePath} />
+          {!editor && openFileListed && editableText != null && (
+            <button type="button" className="app-button-secondary" onClick={() => onEdit(openFilePath, editableText)}>
+              <Pencil className="size-4" aria-hidden="true" />
+              {t("mySkills.fileEditor.edit", { defaultValue: "Edit file" })}
+            </button>
+          )}
         </div>
         <div className="px-8 py-7">{content}</div>
       </DetailPaper>
     );
   }
 
+  if (filesFailed) return <DetailEmptyPaper icon={CloudOff} text={t("mySkills.detail.filesUnavailable")} />;
+  if (!files) return <DetailEmptyPaper loading text={t("common.loading")} />;
   if (files.length === 0) return <DetailEmptyPaper icon={FileQuestion} text={t("mySkills.detail.noFiles")} />;
 
   return (
@@ -811,6 +987,88 @@ function SkillFilesView({
           <span className="shrink-0 text-[12px] text-muted tabular-nums">{formatSize(file.size)}</span>
         </button>
       ))}
+    </div>
+  );
+}
+
+
+function SkillFileEditor({
+  draft, dirty, conflicted, busy, onChange, onSave, onCancel, onCopy, onReload,
+}: {
+  draft: FileDraft;
+  dirty: boolean;
+  conflicted: boolean;
+  busy: "saving" | "reloading" | null;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+  onCopy: () => void;
+  onReload: () => void;
+}) {
+  const { t } = useTranslation();
+  const [wrap, setWrap] = useState(true);
+  const [showPreview, setShowPreview] = useState(false);
+  const markdown = /\.(md|markdown)$/i.test(draft.path);
+  const previewLabel = t("mySkills.fileEditor.preview", { defaultValue: "Markdown preview" });
+
+  return (
+    <div className="space-y-3">
+      {conflicted && (
+        <div role="alert">
+          <StatusBanner compact title={t("mySkills.fileEditor.conflict", {
+            defaultValue: "This file changed on disk. Your draft is still here.",
+          })} />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] font-medium text-muted" role="status">
+          {dirty && t("mySkills.fileEditor.dirty", { defaultValue: "Unsaved changes" })}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-[12px] text-secondary">
+            <input type="checkbox" checked={wrap} onChange={(event) => setWrap(event.target.checked)} />
+            {t("mySkills.fileEditor.wrap", { defaultValue: "Wrap lines" })}
+          </label>
+          {markdown && <button type="button" className="app-button-secondary" aria-pressed={showPreview}
+            onClick={() => setShowPreview(!showPreview)}>{previewLabel}</button>}
+        </div>
+      </div>
+      <div className={cn("grid gap-3", markdown && showPreview && "xl:grid-cols-2")}>
+        <textarea
+          autoFocus
+          spellCheck={false}
+          aria-label={t("mySkills.fileEditor.content", { defaultValue: "File contents" })}
+          className="min-h-80 min-w-0 resize-y rounded-lg border border-border bg-background px-3 py-2 font-mono text-[13px] leading-5 text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          wrap={wrap ? "soft" : "off"}
+          disabled={Boolean(busy)}
+          value={draft.value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        {markdown && showPreview && (
+          <div aria-label={previewLabel} className="min-w-0 overflow-auto rounded-lg border border-border p-3">
+            <SkillMarkdown content={draft.value} />
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        {dirty && (
+          <button type="button" className="app-button-secondary" onClick={onCopy}>
+            <Copy className="size-4" aria-hidden="true" />
+            {t("mySkills.fileEditor.copyDraft", { defaultValue: "Copy draft" })}
+          </button>
+        )}
+        {conflicted && (
+          <button type="button" className="app-button-secondary" disabled={Boolean(busy)} onClick={onReload}>
+            {t("mySkills.fileEditor.reload", { defaultValue: "Reload from disk" })}
+          </button>
+        )}
+        <button type="button" className="app-button-secondary" disabled={Boolean(busy)} onClick={onCancel}>
+          {t("common.cancel")}
+        </button>
+        <button type="button" className="app-button-primary" disabled={!dirty || conflicted || Boolean(busy)} onClick={onSave}>
+          {busy === "saving" ? t("common.loading") : t("common.save")}
+        </button>
+      </div>
     </div>
   );
 }

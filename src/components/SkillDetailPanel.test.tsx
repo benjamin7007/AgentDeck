@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { ManagedSkill, SkillToolToggle } from "../lib/tauri";
 import * as api from "../lib/tauri";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { SkillDetailPanel } from "./SkillDetailPanel";
 
 vi.mock("react-i18next", () => ({
@@ -20,6 +21,7 @@ vi.mock("../lib/tauri", () => ({
   getSkillSourceDiff: vi.fn(() => new Promise(() => {})),
   listSkillFiles: vi.fn(() => new Promise(() => {})),
   readSkillFile: vi.fn(() => new Promise(() => {})),
+  saveSkillFile: vi.fn(),
   revealSkillFolder: vi.fn(() => Promise.resolve()),
 }));
 // AgentIcon reads custom-agent icons from the app context; loading the real
@@ -265,5 +267,122 @@ describe("SkillDetailPanel source loading", () => {
     await act(async () => document.body.querySelector<HTMLButtonElement>("[data-testid=relative-link]")!.click());
     expect(api.readSkillFile).toHaveBeenLastCalledWith("demo", "SKILL.md");
     expect(document.body.textContent).not.toContain("mySkills.detail.fileNotFound");
+  });
+});
+
+describe("SkillDetailPanel file editing", () => {
+  const file = { relative_path: "SKILL.md", content_kind: "text" as const, text: "# Original\r\nOld line" };
+
+  function editorButton(label: string) {
+    const button = [...document.body.querySelectorAll("button")].reverse()
+      .find((element) => element.textContent?.startsWith(label));
+    expect(button, label).toBeDefined();
+    return button!;
+  }
+
+  function edit(content: string) {
+    const field = document.body.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, content);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  async function openEditor() {
+    vi.mocked(api.getSkillDocument).mockResolvedValueOnce({
+      skill_id: "demo", filename: file.relative_path, content: file.text, central_path: "/fixture/demo",
+    });
+    vi.mocked(api.listSkillFiles).mockResolvedValueOnce([
+      { relative_path: file.relative_path, size: 10, executable: false },
+    ]);
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce(file);
+    await render(true);
+    await act(async () => editorButton("mySkills.fileEditor.edit").click());
+    expect(document.body.querySelector("textarea")?.value).toBe("# Original\nOld line");
+  }
+
+  it("saves SKILL.md from its preview with an exact expected copy and refreshes the preview", async () => {
+    await openEditor();
+    edit("# Updated\nNew line");
+    vi.mocked(api.saveSkillFile).mockResolvedValueOnce({ ...file, text: "# Updated\r\nNew line" });
+    vi.mocked(api.getSkillDocument).mockResolvedValueOnce({
+      skill_id: "demo", filename: file.relative_path, content: "# Updated\r\nNew line", central_path: "/fixture/demo",
+    });
+    await act(async () => editorButton("common.save").click());
+    expect(api.saveSkillFile).toHaveBeenCalledWith("demo", "SKILL.md", "# Updated\r\nNew line", "# Original\r\nOld line");
+    await act(async () => tab("mySkills.docTabs.local").click());
+    expect(document.body.querySelector("[data-testid=markdown]")?.textContent).toContain("# Updated");
+  });
+
+  it("keeps a draft after a conflict and when cancelling tab navigation", async () => {
+    await openEditor();
+    edit("# My draft");
+    vi.mocked(api.saveSkillFile).mockRejectedValueOnce({ kind: "invalid_input", message: "SKILL_FILE_CONFLICT" });
+    await act(async () => editorButton("common.save").click());
+    expect(document.body.textContent).toContain("mySkills.fileEditor.conflict");
+
+    await act(async () => editorButton("mySkills.fileEditor.copyDraft").click());
+    expect(writeText).toHaveBeenCalledWith("# My draft");
+
+    await act(async () => tab("mySkills.docTabs.local").click());
+    expect(document.body.textContent).toContain("mySkills.fileEditor.discardTitle");
+    await act(async () => editorButton("common.cancel").click());
+    expect(document.body.querySelector("textarea")?.value).toBe("# My draft");
+
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce({ ...file, text: "# Disk version" });
+    await act(async () => editorButton("mySkills.fileEditor.reload").click());
+    await act(async () => editorButton("mySkills.fileEditor.discard").click());
+    expect(document.body.querySelector("textarea")?.value).toBe("# Disk version");
+    expect(document.body.textContent).not.toContain("mySkills.fileEditor.conflict");
+  });
+
+  it("keeps the draft when a refreshed file changes while the editor is open", async () => {
+    await openEditor();
+    edit("# My draft");
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce({ ...file, text: "# External edit" });
+    await render(true, { ...skill, updated_at: 1 });
+
+    expect(document.body.querySelector("textarea")?.value).toBe("# My draft");
+    expect(editorButton("common.save").disabled).toBe(true);
+    expect(document.body.textContent).toContain("mySkills.fileEditor.conflict");
+    await act(async () => editorButton("common.cancel").click());
+    await act(async () => editorButton("mySkills.fileEditor.discard").click());
+  });
+
+  it("restores an unsaved file after leaving and returning to the Skill", async () => {
+    const target = { ...skill, id: "draft-fixture" };
+    const list = [{ relative_path: file.relative_path, size: 10, executable: false }];
+    vi.mocked(api.getSkillDocument).mockResolvedValueOnce({
+      skill_id: target.id, filename: file.relative_path, content: file.text, central_path: "/fixture/demo",
+    });
+    vi.mocked(api.listSkillFiles).mockResolvedValueOnce(list);
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce(file);
+    await render(true, target);
+    await act(async () => editorButton("mySkills.fileEditor.edit").click());
+    edit("# Draft across views");
+    await act(async () => root.render(null));
+
+    vi.mocked(api.listSkillFiles).mockResolvedValueOnce(list);
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce(file);
+    await render(true, target);
+    expect(document.body.querySelector("textarea")?.value).toBe("# Draft across views");
+
+    await act(async () => editorButton("common.cancel").click());
+    await act(async () => editorButton("mySkills.fileEditor.discard").click());
+  });
+
+  it("keeps binary files read-only", async () => {
+    vi.mocked(api.listSkillFiles).mockResolvedValueOnce([
+      { relative_path: "image.png", size: 20, executable: false },
+    ]);
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce({
+      relative_path: "image.png", content_kind: "binary", text: null,
+    });
+    await render(true);
+    await act(async () => tab("mySkills.docTabs.files").click());
+    await act(async () => editorButton("image.png").click());
+
+    expect(document.body.textContent).toContain("mySkills.detail.fileBinary");
+    expect(document.body.textContent).not.toContain("mySkills.fileEditor.edit");
   });
 });

@@ -549,6 +549,25 @@
       "executableHint": "Executable file",
       "location": "Location",
       "lastCheckedLabel": "Last checked"
+    },
+    "fileEditor": {
+      "edit": "Edit file",
+      "editLibrary": "Edit in Skill Library",
+      "content": "File contents",
+      "preview": "Markdown preview",
+      "wrap": "Wrap lines",
+      "dirty": "Unsaved changes",
+      "discardTitle": "Discard unsaved changes?",
+      "discardMessage": "Your unsaved file edits will be lost.",
+      "discard": "Discard changes",
+      "conflict": "This file changed on disk. Your draft is still here.",
+      "saveError": "Could not save the file.",
+      "saved": "File saved",
+      "copyDraft": "Copy draft",
+      "copied": "Draft copied",
+      "copyError": "Could not copy the draft.",
+      "reload": "Reload from disk",
+      "reloadError": "Could not reload the file."
     }
   },
   "install": {

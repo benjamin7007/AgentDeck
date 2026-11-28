@@ -584,6 +584,362 @@ pub async fn read_skill_file(
     .await?
 }
 
+fn skill_file_conflict() -> AppError {
+    AppError::invalid_input("SKILL_FILE_CONFLICT: The Skill file changed or is no longer available")
+}
+
+fn contains_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn same_skill_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        a.created().ok() == b.created().ok()
+            && a.modified().ok() == b.modified().ok()
+            && a.len() == b.len()
+    }
+}
+
+/// Reject symlinks inside the configured library, including the skill folder
+/// itself. The configured root's ancestors may be platform-level aliases.
+fn checked_skill_edit_path(
+    root: &Path,
+    relative: &Path,
+    directory: bool,
+) -> Result<PathBuf, AppError> {
+    use std::{fs, path::Component};
+
+    let unsafe_path = || {
+        AppError::invalid_input(
+            "The Skill path is outside the writable library or is not a regular path",
+        )
+    };
+    let root_metadata = fs::symlink_metadata(root).map_err(AppError::io)?;
+    if contains_link(&root_metadata) || !root_metadata.is_dir() || relative.as_os_str().is_empty() {
+        return Err(unsafe_path());
+    }
+    let root = dunce::canonicalize(root).map_err(AppError::io)?;
+    let mut path = root.clone();
+    let mut parts = relative.components().peekable();
+    while let Some(component) = parts.next() {
+        let Component::Normal(name) = component else {
+            return Err(unsafe_path());
+        };
+        path.push(name);
+        let metadata = fs::symlink_metadata(&path).map_err(AppError::io)?;
+        let expected_dir = directory || parts.peek().is_some();
+        if contains_link(&metadata)
+            || (expected_dir && !metadata.is_dir())
+            || (!expected_dir && !metadata.is_file())
+        {
+            return Err(unsafe_path());
+        }
+    }
+    let resolved = dunce::canonicalize(&path).map_err(AppError::io)?;
+    if !is_strictly_inside(&resolved, &root) {
+        return Err(unsafe_path());
+    }
+    Ok(resolved)
+}
+
+struct SkillEditLocation {
+    #[cfg(unix)]
+    parent: std::fs::File,
+    #[cfg(unix)]
+    leaf: std::ffi::OsString,
+    #[cfg(not(unix))]
+    path: PathBuf,
+    #[cfg(not(unix))]
+    parent_created: Option<std::time::SystemTime>,
+}
+
+impl SkillEditLocation {
+    #[cfg(unix)]
+    fn open(root: &Path, relative: &Path) -> Result<Self, AppError> {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        use std::path::Component;
+
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut parent = open(root, flags, Mode::empty()).map_err(AppError::io)?;
+        let mut parts = relative.components().peekable();
+        while let Some(Component::Normal(name)) = parts.next() {
+            if parts.peek().is_none() {
+                return Ok(Self {
+                    parent: parent.into(),
+                    leaf: name.into(),
+                });
+            }
+            parent = openat(&parent, name, flags, Mode::empty()).map_err(AppError::io)?;
+        }
+        Err(AppError::invalid_input("The Skill file path is invalid"))
+    }
+
+    #[cfg(not(unix))]
+    fn open(root: &Path, relative: &Path) -> Result<Self, AppError> {
+        let path = checked_skill_edit_path(root, relative, false)?;
+        let parent = path.parent().ok_or_else(skill_file_conflict)?;
+        let parent_created = std::fs::metadata(parent)
+            .map_err(AppError::io)?
+            .created()
+            .ok();
+        Ok(Self {
+            path,
+            parent_created,
+        })
+    }
+
+    fn file(&self, writable: bool) -> Result<(std::fs::File, std::fs::Metadata), AppError> {
+        #[cfg(unix)]
+        let file = {
+            use rustix::fs::{openat, Mode, OFlags};
+
+            let access = if writable {
+                OFlags::RDWR
+            } else {
+                OFlags::RDONLY
+            };
+            let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let fd =
+                openat(&self.parent, &self.leaf, flags, Mode::empty()).map_err(AppError::io)?;
+            std::fs::File::from(fd)
+        };
+        #[cfg(not(unix))]
+        let file = {
+            let mut options = std::fs::File::options();
+            options.read(true).write(writable);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+                options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+            }
+            options.open(&self.path).map_err(AppError::io)?
+        };
+        let metadata = file.metadata().map_err(AppError::io)?;
+        if contains_link(&metadata) || !metadata.is_file() {
+            return Err(AppError::invalid_input(
+                "The Skill file is not a regular file",
+            ));
+        }
+        Ok((file, metadata))
+    }
+
+    fn same_parent(&self, latest: &Self) -> Result<bool, AppError> {
+        #[cfg(unix)]
+        {
+            let initial = self.parent.metadata().map_err(AppError::io)?;
+            let latest = latest.parent.metadata().map_err(AppError::io)?;
+            Ok(same_skill_file(&initial, &latest))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(self.path == latest.path && self.parent_created == latest.parent_created)
+        }
+    }
+
+    #[cfg(unix)]
+    fn replace(
+        &self,
+        metadata: &std::fs::Metadata,
+        content: &str,
+        verify: impl FnOnce() -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+
+        let name = format!(".agentdeck-{}.tmp", uuid::Uuid::new_v4());
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = openat(&self.parent, name.as_str(), flags, Mode::RUSR | Mode::WUSR)
+            .map_err(AppError::io)?;
+        let mut file = std::fs::File::from(fd);
+        let result = (|| {
+            stage_skill_file(&mut file, metadata, content)?;
+            verify()?;
+            renameat(&self.parent, name.as_str(), &self.parent, &self.leaf).map_err(AppError::io)
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&self.parent, name.as_str(), AtFlags::empty());
+        }
+        result
+    }
+
+    #[cfg(not(unix))]
+    fn replace(
+        &self,
+        metadata: &std::fs::Metadata,
+        content: &str,
+        verify: impl FnOnce() -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let parent = self.path.parent().ok_or_else(skill_file_conflict)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(AppError::io)?;
+        stage_skill_file(temporary.as_file_mut(), metadata, content)?;
+        verify()?;
+        temporary
+            .persist(&self.path)
+            .map(|_| ())
+            .map_err(AppError::io)
+    }
+}
+
+fn stage_skill_file(
+    file: &mut std::fs::File,
+    metadata: &std::fs::Metadata,
+    content: &str,
+) -> Result<(), AppError> {
+    use std::io::Write;
+
+    file.write_all(content.as_bytes()).map_err(AppError::io)?;
+    file.set_permissions(metadata.permissions())
+        .map_err(AppError::io)?;
+    file.sync_all().map_err(AppError::io)
+}
+
+fn read_editable_skill_file(
+    file: std::fs::File,
+    metadata: &std::fs::Metadata,
+) -> Result<String, AppError> {
+    use std::io::Read;
+
+    let invalid_text =
+        || AppError::invalid_input("Only UTF-8 text Skill files up to 256 KiB can be edited");
+    if metadata.len() > MAX_DIFF_FILE_BYTES as u64 {
+        return Err(invalid_text());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_DIFF_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(AppError::io)?;
+    classify_diff_bytes(Some(bytes)).1.ok_or_else(invalid_text)
+}
+
+fn save_skill_file_in(
+    root: &Path,
+    dir: &Path,
+    relative_path: &str,
+    content: &str,
+    expected: &str,
+) -> Result<SkillFileContentDto, AppError> {
+    if [content, expected]
+        .iter()
+        .any(|text| text.len() > MAX_DIFF_FILE_BYTES || text.contains('\0'))
+    {
+        return Err(AppError::invalid_input(
+            "Only UTF-8 text Skill files up to 256 KiB can be edited",
+        ));
+    }
+
+    let skill_relative = dir
+        .strip_prefix(root)
+        .map_err(|_| AppError::invalid_input("The Skill is outside the library"))?;
+    checked_skill_edit_path(root, skill_relative, true)?;
+    let mut matches = crate::core::content_hash::list_content_files(dir)
+        .into_iter()
+        .filter(|entry| entry.relative_path == relative_path);
+    let entry = matches.next().ok_or_else(skill_file_conflict)?;
+    if matches.next().is_some() {
+        return Err(AppError::invalid_input("The Skill file path is ambiguous"));
+    }
+    let relative = entry
+        .path
+        .strip_prefix(root)
+        .map_err(|_| skill_file_conflict())?;
+    if relative.to_str().is_none() {
+        return Err(AppError::invalid_input(
+            "The Skill file path is not valid UTF-8",
+        ));
+    }
+    checked_skill_edit_path(root, relative, false).map_err(|_| skill_file_conflict())?;
+
+    let location = SkillEditLocation::open(root, relative).map_err(|_| skill_file_conflict())?;
+    let (file, metadata) = location.file(false)?;
+    if read_editable_skill_file(file, &metadata)? != expected {
+        return Err(skill_file_conflict());
+    }
+    if content != expected {
+        let (file, writable_metadata) = location.file(true)?;
+        if !same_skill_file(&metadata, &writable_metadata) {
+            return Err(skill_file_conflict());
+        }
+        drop(file);
+        location.replace(&metadata, content, || {
+            let latest =
+                SkillEditLocation::open(root, relative).map_err(|_| skill_file_conflict())?;
+            let (file, now) = latest.file(false).map_err(|_| skill_file_conflict())?;
+            if !location.same_parent(&latest)?
+                || !same_skill_file(&metadata, &now)
+                || metadata.permissions() != now.permissions()
+                || read_editable_skill_file(file, &now).map_err(|_| skill_file_conflict())?
+                    != expected
+            {
+                return Err(skill_file_conflict());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(SkillFileContentDto {
+        relative_path: entry.relative_path,
+        content_kind: "text".into(),
+        text: Some(content.into()),
+    })
+}
+
+fn save_managed_skill_file(
+    store: &SkillStore,
+    skill_id: &str,
+    relative_path: &str,
+    content: &str,
+    expected_content: &str,
+) -> Result<SkillFileContentDto, AppError> {
+    let _lock = RepoLock::acquire_foreground("edit Skill file").map_err(AppError::db)?;
+    let recorded = skill_central_dir(store, skill_id)?;
+    let dir = library_dir(&recorded.to_string_lossy())?;
+    // The on-disk description is read live by managed_skill_to_dto. The
+    // installed fingerprint and source identity remain the sync baseline.
+    save_skill_file_in(
+        &central_repo::skills_dir(),
+        &dir,
+        relative_path,
+        content,
+        expected_content,
+    )
+}
+
+#[tauri::command]
+pub async fn save_skill_file(
+    skill_id: String,
+    relative_path: String,
+    content: String,
+    expected_content: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<SkillFileContentDto, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        save_managed_skill_file(
+            &store,
+            &skill_id,
+            &relative_path,
+            &content,
+            &expected_content,
+        )
+    })
+    .await?
+}
+
 /// Shows the skill's central copy in the file manager. The path comes from
 /// the id, never from the frontend (same reasoning as `reveal_project_folder`).
 #[tauri::command]
@@ -2342,6 +2698,25 @@ pub fn managed_skill_by_id(
     Ok(managed_skill_to_dto(store, skill, &all_targets, &tags_map))
 }
 
+// Source updates replace the central tree. Refuse if its local changes differ
+// from the incoming snapshot.
+fn ensure_git_update_preserves_local_edits(
+    central_path: &Path,
+    installed_hash: Option<&str>,
+    incoming_hash: &str,
+) -> Result<(), AppError> {
+    let Some(installed_hash) = installed_hash else {
+        return Ok(());
+    };
+    let live_hash = crate::core::content_hash::hash_directory(central_path).map_err(AppError::io)?;
+    if live_hash != installed_hash && live_hash != incoming_hash {
+        return Err(AppError::invalid_input(
+            "The Skill has local edits. Review the source differences before replacing it.",
+        ));
+    }
+    Ok(())
+}
+
 /// Update an installed git-sourced skill.
 ///
 /// `approved_removals` carries back the token from a previous call that
@@ -2414,6 +2789,11 @@ pub fn update_git_skill_internal(
         let content_changed = skill.content_hash.as_deref() != Some(new_hash.as_str());
         let source_subpath = git_fetcher::relative_subpath(&temp_dir, &skill_dir);
         let _lock = RepoLock::acquire_foreground("update installed skill").map_err(AppError::db)?;
+        ensure_git_update_preserves_local_edits(
+            Path::new(&skill.central_path),
+            skill.content_hash.as_deref(),
+            &new_hash,
+        )?;
 
         // Stage first, then compare. The tree that lands in the library is the
         // installer's output, not the raw checkout — it drops `.git` and every
@@ -5386,6 +5766,122 @@ mod tests {
                 .unwrap()
                 .executable
         );
+    }
+
+
+    #[test]
+    fn source_replacement_checks_the_library_for_local_edits() {
+        let center = tempdir().unwrap();
+        let file = center.path().join("SKILL.md");
+        std::fs::write(&file, "# Installed").unwrap();
+        let baseline = crate::core::content_hash::hash_directory(center.path()).unwrap();
+        assert!(ensure_git_update_preserves_local_edits(center.path(), Some(&baseline), "incoming").is_ok());
+
+        std::fs::write(&file, "# Local edit").unwrap();
+        assert!(ensure_git_update_preserves_local_edits(center.path(), Some(&baseline), "incoming").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Local edit");
+        let identical = crate::core::content_hash::hash_directory(center.path()).unwrap();
+        assert!(ensure_git_update_preserves_local_edits(center.path(), Some(&baseline), &identical).is_ok());
+    }
+
+    #[test]
+    fn save_skill_file_checks_original_content_and_keeps_its_scope() {
+        let (tmp, skill) = skill_files_fixture();
+        let notes = skill.join("references/notes.md");
+        fs::write(&notes, "external\r\nedit").unwrap();
+        let request = |path: &str, content: &str, expected: &str| {
+            save_skill_file_in(tmp.path(), &skill, path, content, expected)
+        };
+
+        let stale = request("references/notes.md", "new", "notes").unwrap_err();
+        assert!(stale.message.starts_with("SKILL_FILE_CONFLICT"));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "external\r\nedit");
+        assert!(request("../secret.txt", "new", "outside").is_err());
+        assert!(request("references/new.md", "new", "").is_err());
+        assert!(request("logo.bin", "new", "").is_err());
+        assert!(request("big.txt", "new", "").is_err());
+        assert!(request("references/notes.md", "bad\0", "external\r\nedit").is_err());
+
+        let changed = request("references/notes.md", "new\n", "external\r\nedit").unwrap();
+        assert_eq!(changed.text.as_deref(), Some("new\n"));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "new\n");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("secret.txt")).unwrap(),
+            "outside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_skill_file_preserves_mode_and_does_not_follow_links() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let (tmp, skill) = skill_files_fixture();
+        let notes = skill.join("references/notes.md");
+        fs::set_permissions(&notes, fs::Permissions::from_mode(0o751)).unwrap();
+        save_skill_file_in(tmp.path(), &skill, "references/notes.md", "new", "notes").unwrap();
+        assert_eq!(
+            fs::metadata(&notes).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+
+        let outside = tmp.path().join("external");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("notes.md"), "new").unwrap();
+        fs::remove_dir_all(skill.join("references")).unwrap();
+        symlink(&outside, skill.join("references")).unwrap();
+        assert!(save_skill_file_in(
+            tmp.path(),
+            &skill,
+            "references/notes.md",
+            "overwrite",
+            "new"
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(outside.join("notes.md")).unwrap(), "new");
+
+        let linked_root = tmp.path().join("linked-skill");
+        symlink(&skill, &linked_root).unwrap();
+        assert!(save_skill_file_in(
+            tmp.path(),
+            &linked_root,
+            "SKILL.md",
+            "overwrite",
+            "# Demo\n"
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+            "# Demo\n"
+        );
+    }
+
+    #[test]
+    fn editing_skill_document_uses_live_description_and_keeps_sync_fingerprint() {
+        let repo = test_repo();
+        let dir = write_skill_dir("example");
+        let path = dir.join("SKILL.md");
+        let mut skill = sample_skill("edit-skill", "example", &dir);
+        skill.content_hash = Some("base-fingerprint".into());
+        skill.source_revision = Some("source-revision".into());
+        repo.store.insert_skill(&skill).unwrap();
+        let expected = fs::read_to_string(&path).unwrap();
+
+        save_managed_skill_file(
+            &repo.store,
+            &skill.id,
+            "SKILL.md",
+            "---\nname: renamed\ndescription: Edited in AgentDeck\n---\n",
+            &expected,
+        )
+        .unwrap();
+
+        let updated = managed_skill_by_id(&repo.store, &skill.id).unwrap();
+        assert_eq!(updated.name, "example");
+        assert_eq!(updated.description.as_deref(), Some("Edited in AgentDeck"));
+        assert_eq!(updated.source_revision.as_deref(), Some("source-revision"));
+        let stored = repo.store.get_skill_by_id(&skill.id).unwrap().unwrap();
+        assert_eq!(stored.content_hash.as_deref(), Some("base-fingerprint"));
     }
 
     #[test]

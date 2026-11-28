@@ -1041,6 +1041,7 @@ pub fn run() {
             commands::skills::get_skill_source_diff,
             commands::skills::list_skill_files,
             commands::skills::read_skill_file,
+            commands::skills::save_skill_file,
             commands::skills::reveal_skill_folder,
             commands::skills::delete_managed_skill,
             commands::skills::delete_managed_skills,

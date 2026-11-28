@@ -9,6 +9,7 @@ import {
   List,
   Loader2,
   Plus,
+  Pencil,
   RefreshCw,
   Search,
   CircleSlash,
@@ -34,6 +35,7 @@ import { DetailSheet } from "../components/DetailSheet";
 import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
 import { SkillMarkdown } from "../components/SkillMarkdown";
+import { SkillDetailPanel } from "../components/SkillDetailPanel";
 import { DocumentDiffViewer } from "../components/DocumentDiffViewer";
 import * as api from "../lib/tauri";
 import type { ManagedSkill, ProjectSkill } from "../lib/tauri";
@@ -261,6 +263,8 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const [localSkillsLoading, setLocalSkillsLoading] = useState(false);
   const [localActionKey, setLocalActionKey] = useState<string | null>(null);
   const [localDetailSkill, setLocalDetailSkill] = useState<ProjectSkill | null>(null);
+  const [libraryEditorId, setLibraryEditorId] = useState<string | null>(null);
+  const libraryEditorSkill = managedSkills.find((skill) => skill.id === libraryEditorId) ?? null;
   const [localDocContent, setLocalDocContent] = useState<string | null>(null);
   const [localCenterDocContent, setLocalCenterDocContent] = useState<string | null>(null);
   const [localDocLoading, setLocalDocLoading] = useState(false);
@@ -1219,6 +1223,19 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         }
         onClose={() => setLocalDetailSkill(null)}
       >
+        {localDetailSkill?.center_skill_id && managedLocalIds.has(localDetailSkill.center_skill_id) && (
+          <button
+            type="button"
+            className="app-button-secondary mb-3 gap-1.5"
+            onClick={() => {
+              setLibraryEditorId(localDetailSkill.center_skill_id);
+              setLocalDetailSkill(null);
+            }}
+          >
+            <Pencil className="size-4" aria-hidden="true" />
+            {t("mySkills.fileEditor.editLibrary")}
+          </button>
+        )}
         {localDetailSkill?.center_skill_id && (
           <SegmentedTabs
             className="mb-4"
@@ -1256,6 +1273,18 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
           <DetailEmptyPaper icon={FileQuestion} text={t("common.documentMissing")} />
         )}
       </DetailSheet>
+
+      <SkillDetailPanel
+        key={libraryEditorId ?? "workspace-skill-editor"}
+        skill={libraryEditorSkill}
+        isActivePreset={false}
+        initialContentTab="files"
+        onClose={() => setLibraryEditorId(null)}
+        onFilesSaved={() => {
+          void refreshManagedSkills();
+          void loadLocalSkills();
+        }}
+      />
 
       <ConfirmDialog
         open={!!uploadConfirmSkill}

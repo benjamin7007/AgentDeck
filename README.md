@@ -34,6 +34,10 @@ For a browser preview, run `npm run dev` and open `http://127.0.0.1:1420/prompts
 
 Run `npm test` and `npm run lint` for frontend checks, `cargo test --manifest-path src-tauri/Cargo.toml` for backend tests, and `npm run tauri:build` to create a desktop bundle.
 
+## Edit a Skill
+
+Open a managed Skill in the library and switch to **Files**. Select `SKILL.md` or another text file and choose **Edit file**. The Agent’s Skill detail also links to the managed editor. Saving updates the library copy. Symlink deployments see the changes directly, and copied deployments can be updated through the existing sync controls. If a file changed on disk during editing, the workbench keeps the draft so you can copy it or reload the file.
+
 ## Agent configuration
 
 Select an Agent in Global Workspace to open its **Configuration** dashboard. The dashboard shows locally detected MCP servers, plugins, extensions, and configuration files alongside the existing Skills tab. Select a rule to edit its source file. If it changed elsewhere while you were editing, the app keeps your draft and asks you to reload before saving. The dashboard lists configuration metadata and keeps credentials out of the inventory.

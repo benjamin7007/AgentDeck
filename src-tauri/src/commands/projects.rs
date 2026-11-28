@@ -616,16 +616,9 @@ pub(crate) fn classify_sync_status(
         return "project_only".to_string();
     };
 
-    // Fast path: compare project hash against DB-stored center hash
-    if skill.content_hash.is_some()
-        && managed.content_hash.as_deref() == skill.content_hash.as_deref()
-    {
-        return "in_sync".to_string();
-    }
-
-    // The DB hash may be stale, and `updated_at` is the wrong clock for the
-    // comparison further down, so read the center from disk once and answer
-    // both questions from the same walk.
+    // The stored hash is an install baseline. Both a copy and that hash can
+    // match while the live library has newer edits. Read the actual content
+    // and use the same walk to compare modification times if needed.
     let center_entries =
         crate::core::content_hash::list_content_files(Path::new(&managed.central_path));
 
@@ -2479,6 +2472,28 @@ mod tests {
         );
 
         assert_eq!(classify_sync_status(&project, Some(&managed)), "in_sync");
+    }
+
+    #[test]
+    fn copied_skill_matching_the_install_hash_is_outdated_after_a_library_edit() {
+        let center = tempdir().unwrap();
+        let copy = tempdir().unwrap();
+        fs::write(center.path().join("SKILL.md"), "# Before\n").unwrap();
+        fs::write(copy.path().join("SKILL.md"), "# Before\n").unwrap();
+        let initial_hash = content_hash::hash_directory(center.path()).unwrap();
+        fs::write(center.path().join("SKILL.md"), "# Edited\n").unwrap();
+        let managed = sample_managed_skill(
+            center.path().to_string_lossy().to_string(),
+            Some(initial_hash.clone()),
+            0,
+        );
+        let project = sample_project_skill(
+            copy.path().to_string_lossy().to_string(),
+            Some(initial_hash),
+            Some(center_mtime_ms(center.path()) - 5_000),
+        );
+
+        assert_eq!(classify_sync_status(&project, Some(&managed)), "center_newer");
     }
 
     /// Newest content mtime of a directory, the same figure the project side

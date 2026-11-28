@@ -1915,6 +1915,7 @@ export function MySkills() {
         key={selectedSkill?.id ?? "skill-detail-empty"}
         skill={selectedSkill}
         onClose={closeSkillDetail}
+        onFilesSaved={() => { void refreshManagedSkills(); }}
         tools={tools}
         toolToggles={toolToggles}
         togglingTool={togglingToolKey}

@@ -549,6 +549,25 @@
       "executableHint": "可执行文件",
       "location": "位置",
       "lastCheckedLabel": "上次检查"
+    },
+    "fileEditor": {
+      "edit": "编辑文件",
+      "editLibrary": "在技能库中编辑",
+      "content": "文件内容",
+      "preview": "Markdown 预览",
+      "wrap": "自动换行",
+      "dirty": "有未保存的修改",
+      "discardTitle": "放弃未保存的修改？",
+      "discardMessage": "尚未保存的文件修改将丢失。",
+      "discard": "放弃修改",
+      "conflict": "文件已在磁盘上被修改。你的草稿仍保留。",
+      "saveError": "无法保存 Skill 文件。",
+      "saved": "文件已保存",
+      "copyDraft": "复制草稿",
+      "copied": "已复制草稿",
+      "copyError": "无法复制草稿。",
+      "reload": "从磁盘重新读取",
+      "reloadError": "无法重新读取文件。"
     }
   },
   "install": {

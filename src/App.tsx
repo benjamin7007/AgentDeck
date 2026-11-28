@@ -10,6 +10,7 @@ import { Layout } from "./components/Layout";
 import { Dashboard } from "./views/Dashboard";
 import { MySkills } from "./views/MySkills";
 import { Prompts } from "./views/Prompts";
+import { PromptQuickPicker } from "./components/PromptQuickPicker";
 import { WorkspaceView } from "./views/WorkspaceView";
 import { CODING_WORKSPACE_CONFIG, LOBSTER_WORKSPACE_CONFIG } from "./views/workspaceConfigs";
 import { InstallSkills } from "./views/InstallSkills";
@@ -54,6 +55,7 @@ function App() {
               <Route path="/settings" element={<Settings />} />
             </Route>
           </Routes>
+          <PromptQuickPicker />
           <HelpDialog />
           <CloseActionGuard />
           <FirstRunRestoreDialog />

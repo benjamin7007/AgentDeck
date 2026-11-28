@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findPrompts, loadPrompts, renderPrompt, savePrompts, templateVariables } from "./prompts";
+import { findPrompts, loadPrompts, renderPrompt, savePrompts, templateFields, templateVariables } from "./prompts";
 
 const prompt = { id: "1", title: "Review", body: "Review {{file}}", tags: ["Code"], favorite: true };
 
@@ -10,6 +10,17 @@ describe("prompt library", () => {
     expect(renderPrompt("{{topic}} {{missing}} {{topic}}", { topic: "$1 {{other}}" }))
       .toBe("$1 {{other}} {{missing}} $1 {{other}}");
     expect(renderPrompt("{{toString}} {{empty}}", { empty: "" })).toBe("{{toString}} {{empty}}");
+  });
+
+  it("merges repeated declarations and resolves defaults and choices", () => {
+    const body = "{{audience}} / {{audience: engineers}} / {{语气: 友好 | 正式 | 友好}} / {{required}}";
+    expect(templateFields(body)).toEqual([
+      { name: "audience", defaultValue: "engineers", choices: [] },
+      { name: "语气", defaultValue: "友好", choices: ["友好", "正式"] },
+      { name: "required", defaultValue: "", choices: [] },
+    ]);
+    expect(renderPrompt(body, { 语气: "正式" }))
+      .toBe("engineers / engineers / 正式 / {{required}}");
   });
 
   it("supports localized template names", () => {

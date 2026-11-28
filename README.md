@@ -11,7 +11,7 @@
 ## What you can do
 
 - **Skill management** — Import skills from local folders, Git repositories, archives, or the marketplace. Deploy them to tools such as Claude Code, Codex, and Cursor from global or project workspaces. Use presets to group skills and the Backup page to restore or sync the skill library.
-- **Prompt Library** — Save, edit, tag, search, and favorite prompts. Write variables such as `{{file}}` in the body, fill them in before use, then preview and copy the result. Prompt entries are stored locally in the app and are separate from Git skill backups.
+- **Prompt Library** — Save, edit, tag, search, and favorite prompts. Write variables such as `{{file}}` in the body, fill them in before use, then preview and copy the result. Desktop prompts are stored as Markdown files separately from Git Skill backups.
 
 ## Quick start
 
@@ -33,6 +33,14 @@ npm run tauri:dev
 For a browser preview, run `npm run dev` and open `http://127.0.0.1:1420/prompts`. Prompt workflows run in the browser. Skill scanning and deployment use the desktop backend.
 
 Run `npm test` and `npm run lint` for frontend checks, `cargo test --manifest-path src-tauri/Cargo.toml` for backend tests, and `npm run tauri:build` to create a desktop bundle.
+
+## Prompt library
+
+Write `{{name}}` for a field, `{{audience: engineers}}` for a default, or `{{tone: friendly | formal}}` for a dropdown. Switch between Use, Read, and Split to fill a template or view its Markdown. The editor previews Markdown beside the source.
+
+The desktop app stores prompts as Markdown files in the application data directory. Use **Open Markdown folder** to work with the files directly, and refresh the library after external edits. Create folders from the sidebar filter. Deleting a prompt moves it to Trash, where it can be restored or permanently deleted. Existing desktop prompts are imported automatically. Browser preview stores a separate library in the browser.
+
+Open **Quick access** in the app or press **Ctrl+Shift+Space** on Linux/Windows or **Cmd+Shift+Space** on macOS. Pick a prompt, fill its fields, and paste into the previously focused app. Automatic paste uses X11 on Linux and needs Accessibility permission on macOS. Copy is available when automatic paste cannot run. Clipboard history is opt-in, held in memory, and cleared when disabled or when the app quits.
 
 ## Let your agents manage skills
 

@@ -11,7 +11,7 @@
 ## 主要功能
 
 - **Skill 管理**：从本地目录、Git 仓库、压缩包或市场导入 Skill，部署到 Claude Code、Codex、Cursor 等工具。支持全局和项目工作区、Preset 以及技能库备份。
-- **Prompt 收藏**：新建、编辑、打标签、搜索和标星。在正文中写 `{{文件}}` 这样的变量，填值后可以预览并一键复制。Prompt 存储在当前应用环境本地，Git 技能库备份只包含 Skill 相关数据。
+- **Prompt 收藏**：新建、编辑、打标签、搜索和标星。在正文中写 `{{文件}}` 这样的变量，填值后可以预览并一键复制。桌面 Prompt 单独保存为 Markdown 文件，Git 技能库备份仅包含 Skill 相关数据。
 
 ## 快速上手
 
@@ -33,6 +33,14 @@ npm run tauri:dev
 浏览器预览可用 `npm run dev`，然后访问 `http://127.0.0.1:1420/prompts`。浏览器支持 Prompt 收藏操作，技能扫描和部署依赖桌面后端。
 
 前端检查运行 `npm test` 和 `npm run lint`，后端测试运行 `cargo test --manifest-path src-tauri/Cargo.toml`，桌面打包运行 `npm run tauri:build`。
+
+## Prompt 文件库
+
+`{{名称}}` 创建输入框，`{{读者: 工程师}}` 设置默认值，`{{语气: 友好 | 正式}}` 创建下拉菜单。收藏页提供「使用」「阅读」「分屏」视图，编辑时也可以边写边看 Markdown 预览。
+
+桌面版把 Prompt 保存为应用数据目录中的 Markdown 文件。点「打开 Markdown 文件夹」可直接查看和编辑文件，外部修改后刷新收藏页。可在文件夹筛选器旁新建文件夹。删除会先进入回收站，可恢复或永久删除。已有桌面收藏会自动迁移，浏览器预览使用浏览器内独立的收藏库。
+
+从应用里打开「快捷调用」，或按 **Ctrl+Shift+Space**（Linux、Windows）或 **Cmd+Shift+Space**（macOS）。选中 Prompt 并填写变量后，可粘贴到此前获得焦点的应用。Linux 自动粘贴需要 X11，macOS 需要辅助功能权限。无法自动粘贴时可以复制。剪贴板历史默认关闭，启用后仅在内存中保存，关闭功能或退出应用即清除。
 
 ## 让你的 Agent 来管理 Skills
 

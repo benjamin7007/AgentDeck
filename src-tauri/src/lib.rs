@@ -7,6 +7,8 @@ use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 
 pub mod commands;
 pub mod core;
+mod prompt_desktop;
+mod prompt_vault;
 
 /// Shared flag: when true, CloseRequested should NOT be prevented.
 pub static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -818,6 +820,9 @@ pub fn run() {
                 .build(),
         )
         .setup(move |app| {
+            if let Err(error) = prompt_desktop::init(app.handle()) {
+                log::warn!("Prompt desktop integration unavailable: {error}");
+            }
             // Snapshot the builder->setup gap BEFORE doing any work in setup,
             // so the label reflects only the time Tauri spent constructing
             // the App between Builder::default() and invoking this callback.
@@ -996,6 +1001,21 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            prompt_desktop::prompt_desktop_status,
+            prompt_desktop::prompt_desktop_set_history,
+            prompt_desktop::prompt_desktop_history,
+            prompt_desktop::prompt_desktop_clear_history,
+            prompt_desktop::prompt_desktop_paste,
+            prompt_desktop::prompt_desktop_dismiss,
+            prompt_vault::prompt_vault_list,
+            prompt_vault::prompt_vault_import,
+            prompt_vault::prompt_vault_save,
+            prompt_vault::prompt_vault_set_favorite,
+            prompt_vault::prompt_vault_create_folder,
+            prompt_vault::prompt_vault_trash,
+            prompt_vault::prompt_vault_restore,
+            prompt_vault::prompt_vault_delete,
+            prompt_vault::prompt_vault_open_folder,
             // Tools
             commands::tools::get_tool_status,
             commands::tools::set_tool_enabled,

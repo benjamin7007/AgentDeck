@@ -386,7 +386,8 @@
       "local": "本地",
       "diff": "差异",
       "source": "来源",
-      "files": "文件"
+      "files": "文件",
+      "history": "历史"
     },
     "sourceDiffUnavailable": "暂时无法读取来源版本内容",
     "sourceDiff": {
@@ -549,6 +550,22 @@
       "executableHint": "可执行文件",
       "location": "位置",
       "lastCheckedLabel": "上次检查"
+    },
+    "history": {
+      "empty": "还没有通过工作台保存的修改。",
+      "edited": "编辑",
+      "restored": "恢复",
+      "loadError": "无法读取 Skill 历史。",
+      "reload": "重新读取",
+      "restoreBefore": "恢复改动前版本",
+      "restoreAfter": "恢复改动后版本",
+      "confirmTitle": "恢复此版本？",
+      "confirmMessage": "将用所选版本替换 {{path}}，当前内容会保留在历史记录中。",
+      "confirm": "恢复版本",
+      "restoreSuccess": "已恢复版本",
+      "restoreError": "无法恢复 Skill 文件。",
+      "conflict": "文件已在磁盘上被修改，请重新读取后再恢复。",
+      "fileUnavailable": "当前文件无法读取或编辑。"
     },
     "fileEditor": {
       "edit": "编辑文件",

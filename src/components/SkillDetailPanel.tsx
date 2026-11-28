@@ -56,8 +56,9 @@ import { DetailEmptyPaper, DetailEmptyState, DetailPaper } from "./DetailPaper";
 import { ToggleSwitch } from "./ToggleSwitch";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StatusBanner } from "./StatusBanner";
+import { SkillHistory } from "./SkillHistory";
 
-type ContentTab = "local" | "diff" | "source" | "files";
+type ContentTab = "local" | "diff" | "source" | "files" | "history";
 
 interface FileDraft {
   path: string;
@@ -556,6 +557,7 @@ function SkillDetailPanelContent({
         ]
       : []),
     { key: "files", label: t("mySkills.docTabs.files") },
+    { key: "history", label: t("mySkills.docTabs.history") },
   ];
 
   const loadingPaper = <DetailEmptyPaper loading text={t("common.loading")} />;
@@ -572,6 +574,11 @@ function SkillDetailPanelContent({
     body = activeSourceDoc
       ? <DetailPaper><SkillMarkdown content={activeSourceDoc.content} /></DetailPaper>
       : sourceFailed ? unavailablePaper : loadingPaper;
+  } else if (contentTab === "history") {
+    body = <SkillHistory skillId={skillId} onRestored={() => {
+      setFileRevision((current) => current + 1);
+      onFilesSaved?.();
+    }} />;
   } else if (contentTab === "files") {
     body = (
       <SkillFilesView

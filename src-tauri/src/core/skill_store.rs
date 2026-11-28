@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -36,6 +36,39 @@ pub struct SkillRecord {
     pub update_status: String,
     pub last_checked_at: Option<i64>,
     pub last_check_error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillFileChangeSummary {
+    pub id: i64,
+    pub relative_path: String,
+    pub created_at: i64,
+    pub action: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SkillFileChange {
+    #[serde(flatten)]
+    pub summary: SkillFileChangeSummary,
+    pub before_text: String,
+    pub after_text: String,
+}
+
+fn skill_file_change_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillFileChangeSummary> {
+    Ok(SkillFileChangeSummary {
+        id: row.get(0)?,
+        relative_path: row.get(1)?,
+        created_at: row.get(2)?,
+        action: row.get(3)?,
+    })
+}
+
+fn skill_file_change(row: &rusqlite::Row<'_>) -> rusqlite::Result<SkillFileChange> {
+    Ok(SkillFileChange {
+        summary: skill_file_change_summary(row)?,
+        before_text: row.get(4)?,
+        after_text: row.get(5)?,
+    })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +164,92 @@ impl SkillStore {
             conn: Mutex::new(conn),
             secret_key,
         })
+    }
+
+    pub fn stage_skill_file_change(
+        &self,
+        skill_id: &str,
+        relative_path: &str,
+        action: &str,
+        before_text: &str,
+        after_text: &str,
+    ) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO skill_file_changes
+                (skill_id, relative_path, created_at, action, before_text, after_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                skill_id,
+                relative_path,
+                chrono::Utc::now().timestamp_millis(),
+                action,
+                before_text,
+                after_text
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    pub fn finish_skill_file_change(&self, skill_id: &str, id: i64, applied: bool) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        if applied {
+            tx.execute(
+                "UPDATE skill_file_changes SET applied = 1 WHERE skill_id = ?1 AND id = ?2",
+                params![skill_id, id],
+            )?;
+            tx.execute(
+                "DELETE FROM skill_file_changes WHERE id IN (
+                    SELECT id FROM skill_file_changes
+                    WHERE skill_id = ?1 AND applied = 1 ORDER BY id DESC LIMIT -1 OFFSET 100
+                 )",
+                [skill_id],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM skill_file_changes WHERE skill_id = ?1 AND id = ?2 AND applied = 0",
+                params![skill_id, id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_skill_file_changes(&self, skill_id: &str) -> Result<Vec<SkillFileChangeSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, relative_path, created_at, action FROM skill_file_changes
+             WHERE skill_id = ?1 AND applied = 1 ORDER BY id DESC",
+        )?;
+        let items = stmt.query_map([skill_id], skill_file_change_summary)?;
+        Ok(items.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn get_skill_file_change(
+        &self,
+        skill_id: &str,
+        id: i64,
+    ) -> Result<Option<SkillFileChange>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT id, relative_path, created_at, action, before_text, after_text
+             FROM skill_file_changes WHERE skill_id = ?1 AND id = ?2 AND applied = 1",
+                params![skill_id, id],
+                skill_file_change,
+            )
+            .optional()?)
+    }
+
+    pub fn pending_skill_file_changes(&self, skill_id: &str) -> Result<Vec<SkillFileChange>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, relative_path, created_at, action, before_text, after_text
+             FROM skill_file_changes WHERE skill_id = ?1 AND applied = 0 ORDER BY id",
+        )?;
+        let items = stmt.query_map([skill_id], skill_file_change)?;
+        Ok(items.collect::<rusqlite::Result<_>>()?)
     }
 
     // ── Skills CRUD ──

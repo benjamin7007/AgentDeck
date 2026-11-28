@@ -17,7 +17,7 @@ use crate::core::{
     repo_lock::RepoLock,
     scanner, scenario_service,
     skill_metadata::{self, is_valid_skill_dir},
-    skill_store::{SkillRecord, SkillStore, SkillTargetRecord},
+    skill_store::{SkillFileChange, SkillFileChangeSummary, SkillRecord, SkillStore, SkillTargetRecord},
     sync_engine, sync_metadata,
     timing::should_log_first_or_slow,
     well_known,
@@ -833,6 +833,7 @@ fn save_skill_file_in(
     relative_path: &str,
     content: &str,
     expected: &str,
+    before_replace: impl FnOnce() -> Result<(), AppError>,
 ) -> Result<SkillFileContentDto, AppError> {
     if [content, expected]
         .iter()
@@ -877,6 +878,7 @@ fn save_skill_file_in(
         }
         drop(file);
         location.replace(&metadata, content, || {
+            before_replace()?;
             let latest =
                 SkillEditLocation::open(root, relative).map_err(|_| skill_file_conflict())?;
             let (file, now) = latest.file(false).map_err(|_| skill_file_conflict())?;
@@ -908,15 +910,165 @@ fn save_managed_skill_file(
     let _lock = RepoLock::acquire_foreground("edit Skill file").map_err(AppError::db)?;
     let recorded = skill_central_dir(store, skill_id)?;
     let dir = library_dir(&recorded.to_string_lossy())?;
-    // The on-disk description is read live by managed_skill_to_dto. The
-    // installed fingerprint and source identity remain the sync baseline.
-    save_skill_file_in(
-        &central_repo::skills_dir(),
+    reconcile_skill_history(store, skill_id, &dir)?;
+    save_skill_file_with_history(
+        store,
+        skill_id,
         &dir,
         relative_path,
         content,
         expected_content,
+        "edit",
     )
+}
+
+// The history and the file live in different stores. Keep a durable pending
+// entry across an interruption, and reconcile it against the exact disk text
+// before another edit or when opening history. Hold the repository lock.
+fn reconcile_skill_history(store: &SkillStore, skill_id: &str, dir: &Path) -> Result<(), AppError> {
+    for change in store
+        .pending_skill_file_changes(skill_id)
+        .map_err(AppError::db)?
+    {
+        let Some(text) = read_skill_file_in(dir, &change.summary.relative_path)
+            .ok()
+            .and_then(|file| file.text)
+        else {
+            continue;
+        };
+        if text == change.after_text || text == change.before_text {
+            store
+                .finish_skill_file_change(skill_id, change.summary.id, text == change.after_text)
+                .map_err(AppError::db)?;
+        }
+    }
+    Ok(())
+}
+
+fn save_skill_file_with_history(
+    store: &SkillStore,
+    skill_id: &str,
+    dir: &Path,
+    relative_path: &str,
+    content: &str,
+    expected: &str,
+    action: &str,
+) -> Result<SkillFileContentDto, AppError> {
+    let mut change_id = None;
+    let result = save_skill_file_in(
+        &central_repo::skills_dir(),
+        dir,
+        relative_path,
+        content,
+        expected,
+        || {
+            change_id = Some(
+                store
+                    .stage_skill_file_change(skill_id, relative_path, action, expected, content)
+                    .map_err(AppError::db)?,
+            );
+            Ok(())
+        },
+    );
+    if let Some(id) = change_id {
+        if let Err(error) = store.finish_skill_file_change(skill_id, id, result.is_ok()) {
+            log::warn!("Could not finalize Skill file history entry {id}: {error}");
+        }
+    }
+    result
+}
+
+fn list_skill_history_internal(
+    store: &SkillStore,
+    skill_id: &str,
+) -> Result<Vec<SkillFileChangeSummary>, AppError> {
+    let _lock = RepoLock::acquire_foreground("read Skill history").map_err(AppError::db)?;
+    let recorded = skill_central_dir(store, skill_id)?;
+    // Saved history remains readable even if the working folder was moved.
+    if let Ok(dir) = library_dir(&recorded.to_string_lossy()) {
+        reconcile_skill_history(store, skill_id, &dir)?;
+    }
+    store
+        .list_skill_file_changes(skill_id)
+        .map_err(AppError::db)
+}
+
+fn restore_skill_history_internal(
+    store: &SkillStore,
+    skill_id: &str,
+    change_id: i64,
+    restore_after: bool,
+    expected_content: &str,
+) -> Result<SkillFileContentDto, AppError> {
+    let _lock = RepoLock::acquire_foreground("restore Skill history").map_err(AppError::db)?;
+    let recorded = skill_central_dir(store, skill_id)?;
+    let dir = library_dir(&recorded.to_string_lossy())?;
+    reconcile_skill_history(store, skill_id, &dir)?;
+    let change = store
+        .get_skill_file_change(skill_id, change_id)
+        .map_err(AppError::db)?
+        .ok_or_else(|| AppError::not_found("Skill history entry not found"))?;
+    let content = if restore_after {
+        &change.after_text
+    } else {
+        &change.before_text
+    };
+    save_skill_file_with_history(
+        store,
+        skill_id,
+        &dir,
+        &change.summary.relative_path,
+        content,
+        expected_content,
+        "restore",
+    )
+}
+
+#[tauri::command]
+pub async fn list_skill_history(
+    skill_id: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<Vec<SkillFileChangeSummary>, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || list_skill_history_internal(&store, &skill_id))
+        .await?
+}
+
+#[tauri::command]
+pub async fn get_skill_history_entry(
+    skill_id: String,
+    change_id: i64,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<SkillFileChange, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store
+            .get_skill_file_change(&skill_id, change_id)
+            .map_err(AppError::db)?
+            .ok_or_else(|| AppError::not_found("Skill history entry not found"))
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn restore_skill_history(
+    skill_id: String,
+    change_id: i64,
+    restore_after: bool,
+    expected_content: String,
+    store: State<'_, Arc<SkillStore>>,
+) -> Result<SkillFileContentDto, AppError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        restore_skill_history_internal(
+            &store,
+            &skill_id,
+            change_id,
+            restore_after,
+            &expected_content,
+        )
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -5790,7 +5942,7 @@ mod tests {
         let notes = skill.join("references/notes.md");
         fs::write(&notes, "external\r\nedit").unwrap();
         let request = |path: &str, content: &str, expected: &str| {
-            save_skill_file_in(tmp.path(), &skill, path, content, expected)
+            save_skill_file_in(tmp.path(), &skill, path, content, expected, || Ok(()))
         };
 
         let stale = request("references/notes.md", "new", "notes").unwrap_err();
@@ -5819,7 +5971,7 @@ mod tests {
         let (tmp, skill) = skill_files_fixture();
         let notes = skill.join("references/notes.md");
         fs::set_permissions(&notes, fs::Permissions::from_mode(0o751)).unwrap();
-        save_skill_file_in(tmp.path(), &skill, "references/notes.md", "new", "notes").unwrap();
+        save_skill_file_in(tmp.path(), &skill, "references/notes.md", "new", "notes", || Ok(())).unwrap();
         assert_eq!(
             fs::metadata(&notes).unwrap().permissions().mode() & 0o777,
             0o751
@@ -5835,7 +5987,8 @@ mod tests {
             &skill,
             "references/notes.md",
             "overwrite",
-            "new"
+            "new",
+            || Ok(())
         )
         .is_err());
         assert_eq!(fs::read_to_string(outside.join("notes.md")).unwrap(), "new");
@@ -5847,13 +6000,134 @@ mod tests {
             &linked_root,
             "SKILL.md",
             "overwrite",
-            "# Demo\n"
+            "# Demo\n",
+            || Ok(())
         )
         .is_err());
         assert_eq!(
             fs::read_to_string(skill.join("SKILL.md")).unwrap(),
             "# Demo\n"
         );
+    }
+
+    #[test]
+    fn skill_history_records_saves_and_restores_without_overwriting_conflicts() {
+        let repo = test_repo();
+        let dir = write_skill_dir("history");
+        let skill = sample_skill("history-skill", "history", &dir);
+        repo.store.insert_skill(&skill).unwrap();
+        let path = dir.join("SKILL.md");
+        let initial = fs::read_to_string(&path).unwrap();
+
+        save_managed_skill_file(&repo.store, &skill.id, "SKILL.md", "edited", &initial).unwrap();
+        save_managed_skill_file(&repo.store, &skill.id, "SKILL.md", "edited", "edited").unwrap();
+        assert!(
+            save_managed_skill_file(&repo.store, &skill.id, "SKILL.md", "stale", &initial).is_err()
+        );
+        let entries = list_skill_history_internal(&repo.store, &skill.id).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].relative_path, "SKILL.md");
+        assert_eq!(entries[0].action, "edit");
+        let version = repo
+            .store
+            .get_skill_file_change(&skill.id, entries[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(version.before_text, initial);
+        assert_eq!(version.after_text, "edited");
+
+        let other = sample_skill(
+            "unrelated-skill",
+            "unrelated",
+            &write_skill_dir("unrelated"),
+        );
+        repo.store.insert_skill(&other).unwrap();
+        assert!(restore_skill_history_internal(
+            &repo.store,
+            &other.id,
+            entries[0].id,
+            false,
+            "edited"
+        )
+        .is_err());
+
+        fs::write(&path, "external edit").unwrap();
+        assert!(restore_skill_history_internal(
+            &repo.store,
+            &skill.id,
+            entries[0].id,
+            false,
+            "edited"
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "external edit");
+        assert_eq!(
+            list_skill_history_internal(&repo.store, &skill.id)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        restore_skill_history_internal(
+            &repo.store,
+            &skill.id,
+            entries[0].id,
+            false,
+            "external edit",
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), initial);
+        let entries = list_skill_history_internal(&repo.store, &skill.id).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "restore");
+        let restored = repo
+            .store
+            .get_skill_file_change(&skill.id, entries[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.before_text, "external edit");
+        assert_eq!(restored.after_text, initial);
+    }
+
+    #[test]
+    fn skill_history_recovers_an_applied_write_after_reopening_the_database() {
+        let repo = test_repo();
+        let dir = write_skill_dir("history-recovery");
+        let skill = sample_skill("history-recovery", "history-recovery", &dir);
+        repo.store.insert_skill(&skill).unwrap();
+        let path = dir.join("SKILL.md");
+        let initial = fs::read_to_string(&path).unwrap();
+        let applied = repo
+            .store
+            .stage_skill_file_change(&skill.id, "SKILL.md", "edit", &initial, "completed")
+            .unwrap();
+        fs::write(&path, "completed").unwrap();
+        fs::write(dir.join("notes.md"), "untouched").unwrap();
+        repo.store
+            .stage_skill_file_change(&skill.id, "notes.md", "edit", "untouched", "not written")
+            .unwrap();
+
+        let reopened = SkillStore::new(&repo._tmp.path().join("repo/test.db")).unwrap();
+        let entries = list_skill_history_internal(&reopened, &skill.id).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, applied);
+        assert!(reopened
+            .pending_skill_file_changes(&skill.id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            reopened
+                .get_skill_file_change(&skill.id, applied)
+                .unwrap()
+                .unwrap()
+                .before_text,
+            initial
+        );
+        reopened.delete_skill(&skill.id).unwrap();
+        assert!(reopened
+            .list_skill_file_changes(&skill.id)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

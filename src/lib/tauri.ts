@@ -90,6 +90,18 @@ export interface SkillFileContent {
   text: string | null;
 }
 
+export interface SkillHistorySummary {
+  id: number;
+  relative_path: string;
+  created_at: number;
+  action: "edit" | "restore";
+}
+
+export interface SkillHistoryEntry extends SkillHistorySummary {
+  before_text: string;
+  after_text: string;
+}
+
 export type SkillSourceDiffStatus = "added" | "removed" | "modified";
 export type SkillSourceDiffContentKind =
   | "text"
@@ -288,6 +300,19 @@ export const saveSkillFile = (
   content: string,
   expectedContent: string,
 ) => invoke<SkillFileContent>("save_skill_file", { skillId, relativePath, content, expectedContent });
+
+export const listSkillHistory = (skillId: string) =>
+  invoke<SkillHistorySummary[]>("list_skill_history", { skillId });
+
+export const getSkillHistoryEntry = (skillId: string, changeId: number) =>
+  invoke<SkillHistoryEntry>("get_skill_history_entry", { skillId, changeId });
+
+export const restoreSkillHistory = (
+  skillId: string,
+  changeId: number,
+  restoreAfter: boolean,
+  expectedContent: string,
+) => invoke<SkillFileContent>("restore_skill_history", { skillId, changeId, restoreAfter, expectedContent });
 
 export const revealSkillFolder = (skillId: string) =>
   invoke<void>("reveal_skill_folder", { skillId });

@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
 
 /// Current schema version. Bump this when adding a new migration.
-const LATEST_VERSION: u32 = 9;
+const LATEST_VERSION: u32 = 10;
 
 /// Run all pending migrations on the database.
 ///
@@ -56,6 +56,7 @@ fn migrate_step(conn: &Connection, from_version: u32) -> Result<()> {
         6 => migrate_v6_to_v7(conn),
         7 => migrate_v7_to_v8(conn),
         8 => migrate_v8_to_v9(conn),
+        9 => migrate_v9_to_v10(conn),
         _ => bail!("unknown migration version: {from_version}"),
     }
 }
@@ -333,6 +334,27 @@ fn migrate_v8_to_v9(conn: &Connection) -> Result<()> {
             stamp TEXT NOT NULL,
             content_hash TEXT NOT NULL
         );
+        ",
+    )?;
+    Ok(())
+}
+
+/// v9 → v10: local edit history for managed Skill files.
+fn migrate_v9_to_v10(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS skill_file_changes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
+            relative_path TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            action TEXT NOT NULL CHECK (action IN ('edit', 'restore')),
+            before_text TEXT NOT NULL,
+            after_text TEXT NOT NULL,
+            applied INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS skill_file_changes_recent
+            ON skill_file_changes (skill_id, applied, id DESC);
         ",
     )?;
     Ok(())

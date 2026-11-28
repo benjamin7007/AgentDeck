@@ -22,6 +22,9 @@ vi.mock("../lib/tauri", () => ({
   listSkillFiles: vi.fn(() => new Promise(() => {})),
   readSkillFile: vi.fn(() => new Promise(() => {})),
   saveSkillFile: vi.fn(),
+  listSkillHistory: vi.fn(),
+  getSkillHistoryEntry: vi.fn(),
+  restoreSkillHistory: vi.fn(),
   revealSkillFolder: vi.fn(() => Promise.resolve()),
 }));
 // AgentIcon reads custom-agent icons from the app context; loading the real
@@ -369,6 +372,26 @@ describe("SkillDetailPanel file editing", () => {
 
     await act(async () => editorButton("common.cancel").click());
     await act(async () => editorButton("mySkills.fileEditor.discard").click());
+  });
+
+  it("shows history and restores a selected version against the file read when opening it", async () => {
+    const saved = { id: 12, relative_path: "SKILL.md", created_at: 0, action: "edit" as const };
+    const entry = { ...saved, before_text: "old version", after_text: "new version" };
+    vi.mocked(api.listSkillHistory).mockResolvedValue([saved]);
+    vi.mocked(api.getSkillHistoryEntry).mockResolvedValueOnce(entry);
+    vi.mocked(api.readSkillFile).mockResolvedValueOnce({ ...file, text: "new version" });
+    vi.mocked(api.restoreSkillHistory).mockResolvedValueOnce({ ...file, text: "old version" });
+
+    await render(true);
+    await act(async () => tab("mySkills.docTabs.history").click());
+    await act(async () => editorButton("SKILL.md").click());
+    expect(document.body.textContent).toContain("old version");
+    expect(document.body.textContent).toContain("new version");
+    await act(async () => editorButton("mySkills.history.restoreBefore").click());
+    expect(api.restoreSkillHistory).not.toHaveBeenCalled();
+    await act(async () => editorButton("mySkills.history.confirm").click());
+    expect(api.restoreSkillHistory).toHaveBeenCalledWith("demo", 12, false, "new version");
+    expect(api.listSkillHistory).toHaveBeenCalledTimes(2);
   });
 
   it("keeps binary files read-only", async () => {

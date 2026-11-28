@@ -386,7 +386,8 @@
       "local": "Local",
       "diff": "Diff",
       "source": "Source",
-      "files": "Files"
+      "files": "Files",
+      "history": "History"
     },
     "sourceDiffUnavailable": "Source content is unavailable right now",
     "sourceDiff": {
@@ -549,6 +550,22 @@
       "executableHint": "Executable file",
       "location": "Location",
       "lastCheckedLabel": "Last checked"
+    },
+    "history": {
+      "empty": "No changes saved in AgentDeck yet.",
+      "edited": "Edited",
+      "restored": "Restored",
+      "loadError": "Could not load Skill history.",
+      "reload": "Reload history",
+      "restoreBefore": "Restore before change",
+      "restoreAfter": "Restore after change",
+      "confirmTitle": "Restore this version?",
+      "confirmMessage": "This will replace {{path}} with the selected version. The current contents will be saved in history.",
+      "confirm": "Restore version",
+      "restoreSuccess": "Version restored",
+      "restoreError": "Could not restore the Skill file.",
+      "conflict": "The file changed on disk. Reload it before restoring.",
+      "fileUnavailable": "The current file is unavailable or cannot be edited."
     },
     "fileEditor": {
       "edit": "Edit file",

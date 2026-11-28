@@ -69,7 +69,33 @@ jobs:
         run: npm ci
 
       - name: Build desktop installers
+        env:
+          # Seal macOS test bundles with an ad hoc signature. The release
+          # workflow uses Developer ID signing and Apple notarization.
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: npm run tauri:build -- --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Verify the macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          images=(src-tauri/target/"$BUILD_TARGET"/release/bundle/dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          hdiutil verify "${images[0]}"
+
+          mount_point="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "${images[0]}"
+          trap 'hdiutil detach "$mount_point"' EXIT
+
+          app="$mount_point/My AI Workbench.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          arch="${BUILD_TARGET%%-*}"
+          if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
+          lipo -verify_arch "$arch" "$app/Contents/MacOS/$executable"
 
       - name: Upload installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

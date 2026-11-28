@@ -7,6 +7,7 @@ use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 
 pub mod commands;
 pub mod core;
+mod agent_config;
 mod prompt_desktop;
 mod prompt_vault;
 
@@ -1001,6 +1002,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent_config::get_agent_config,
+            agent_config::read_agent_rule,
+            agent_config::save_agent_rule,
             prompt_desktop::prompt_desktop_status,
             prompt_desktop::prompt_desktop_set_history,
             prompt_desktop::prompt_desktop_history,

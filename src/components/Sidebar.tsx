@@ -328,7 +328,7 @@ export function Sidebar() {
                                 )}
                               >
                                 <button
-                                  onClick={() => navigate(`${group.basePath}/${tool.key}`)}
+                                  onClick={() => navigate(`${group.basePath}/${tool.key}?tab=configuration`)}
                                   className={cn(
                                     "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
                                     isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"

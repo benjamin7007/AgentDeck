@@ -34,6 +34,10 @@ For a browser preview, run `npm run dev` and open `http://127.0.0.1:1420/prompts
 
 Run `npm test` and `npm run lint` for frontend checks, `cargo test --manifest-path src-tauri/Cargo.toml` for backend tests, and `npm run tauri:build` to create a desktop bundle.
 
+## Agent configuration
+
+Select an Agent in Global Workspace to open its **Configuration** dashboard. The dashboard shows locally detected MCP servers, plugins, extensions, and configuration files alongside the existing Skills tab. Select a rule to edit its source file. If it changed elsewhere while you were editing, the app keeps your draft and asks you to reload before saving. The dashboard lists configuration metadata and keeps credentials out of the inventory.
+
 ## Prompt library
 
 Write `{{name}}` for a field, `{{audience: engineers}}` for a default, or `{{tone: friendly | formal}}` for a dropdown. Switch between Use, Read, and Split to fill a template or view its Markdown. The editor previews Markdown beside the source.

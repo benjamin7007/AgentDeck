@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useParams, useNavigate, Navigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams, Navigate } from "react-router-dom";
 import {
   ChevronRight,
   Download,
@@ -29,6 +29,7 @@ import { useSkillViewMode } from "../hooks/useSkillViewMode";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { PresetBar } from "../components/PresetBar";
 import { AgentIcon } from "../components/AgentIcon";
+import { AgentConfiguration } from "../components/AgentConfiguration";
 import { DetailSheet } from "../components/DetailSheet";
 import { SegmentedTabs } from "../components/SegmentedTabs";
 import { DetailEmptyPaper, DetailPaper } from "../components/DetailPaper";
@@ -244,6 +245,9 @@ function getLocalStatusMeta(t: (key: string) => string, status: ProjectSkill["sy
 
 export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   const { agentKey } = useParams<{ agentKey?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [configurationAgent, setConfigurationAgent] = useState<string>();
+  const panel = searchParams.get("tab") === "configuration" ? "configuration" : "skills";
   const navigate = useNavigate();
   const { t } = useTranslation();
   const { tools, managedSkills, presets, refreshManagedSkills, refreshTools } = useApp();
@@ -811,7 +815,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
   };
 
   if (redirectTarget) {
-    return <Navigate to={redirectTarget} replace />;
+    return <Navigate to={{ pathname: redirectTarget, search: searchParams.toString() }} replace />;
   }
 
   if (installedTools.length === 0) {
@@ -863,7 +867,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
             return (
               <button
                 key={tool.key}
-                onClick={() => navigate(`${config.basePath}/${tool.key}`)}
+                onClick={() => navigate(`${config.basePath}/${tool.key}?tab=configuration`)}
                 className="app-panel group flex items-center gap-3 p-3.5 text-left transition-all hover:border-border hover:bg-surface-hover"
               >
                 <AgentIcon
@@ -886,6 +890,32 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
 
   return (
     <div className="app-page">
+      <SegmentedTabs
+        tabs={[
+          { key: "skills", label: t("agentConfig.skillsTab") },
+          { key: "configuration", label: t("agentConfig.configurationTab") },
+        ]}
+        value={panel}
+        onChange={(next) => {
+          if (next === "configuration" || panel === "configuration") setConfigurationAgent(currentTool.key);
+          const params = new URLSearchParams(searchParams);
+          if (next === "configuration") params.set("tab", next);
+          else params.delete("tab");
+          setSearchParams(params);
+        }}
+      />
+      {(panel === "configuration" || configurationAgent === currentTool.key) && (
+        <div hidden={panel !== "configuration"} className={panel === "configuration" ? "flex flex-col gap-4" : undefined}>
+          <div className="app-page-header">
+            <h1 className="app-page-title flex items-center gap-2.5">
+              <AgentIcon agentKey={currentTool.key} displayName={currentTool.display_name} className="h-7 w-7 rounded-lg" />
+              {currentTool.display_name}
+            </h1>
+          </div>
+          <AgentConfiguration key={currentTool.key} agentKey={currentTool.key} />
+        </div>
+      )}
+      <div className={panel === "skills" ? "contents" : "hidden"}>
       {/* Header */}
       <div className="app-page-header flex flex-col gap-2.5 pb-3 pr-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1289,6 +1319,7 @@ export function WorkspaceView({ config }: { config: WorkspaceConfig }) {
         onClose={() => setDeleteLocalConfirmSkill(null)}
         onConfirm={() => deleteLocalConfirmSkill ? handleDeleteLocalSkill(deleteLocalConfirmSkill) : Promise.resolve()}
       />
+      </div>
     </div>
   );
 }

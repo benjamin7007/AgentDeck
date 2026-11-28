@@ -37,9 +37,7 @@ jobs:
           hdiutil detach "$mount_point"
           trap - EXIT
 
-          for executable in "$app/Contents/MacOS/"*; do
-            codesign --force --sign - --timestamp=none "$executable"
-          done
+          codesign --force --sign - --timestamp=none "$app/Contents/MacOS/skills-manager-cli"
           codesign --force --sign - --timestamp=none "$app"
           ln -s /Applications staging/Applications
 

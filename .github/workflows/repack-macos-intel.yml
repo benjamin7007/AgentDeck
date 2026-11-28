@@ -1,0 +1,60 @@
+name: Repack macOS Intel test installer
+
+on:
+  push:
+    branches: [ci/macos-intel-installer]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  repack:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Download the original Intel disk image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: AgentDeck-macOS-x64
+          run-id: 46129124310
+          github-token: ${{ github.token }}
+          path: original
+
+      - name: Sign and verify the Intel installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          original="original/dmg/My AI Workbench_1.45.0_x64.dmg"
+          printf '%s  %s\n' '61b70829ac8fb0f1e7d8dfffc5ed6752204fe4d4881cb7379204782f4f3eeb25' "$original" | shasum -a 256 -c
+          hdiutil verify "$original"
+          mount_point="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$original"
+          trap 'hdiutil detach "$mount_point"' EXIT
+          mkdir -p staging installer
+          app="staging/My AI Workbench.app"
+          ditto "$mount_point/My AI Workbench.app" "$app"
+          hdiutil detach "$mount_point"
+          trap - EXIT
+
+          for executable in "$app/Contents/MacOS/"*; do
+            codesign --force --sign - --timestamp=none "$executable"
+          done
+          codesign --force --sign - --timestamp=none "$app"
+          ln -s /Applications staging/Applications
+
+          image="installer/My AI Workbench_1.45.0_x64.dmg"
+          hdiutil create -srcfolder staging -volname "My AI Workbench" -format UDZO "$image"
+          hdiutil verify "$image"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$image"
+          trap 'hdiutil detach "$mount_point"' EXIT
+          app="$mount_point/My AI Workbench.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/skills-manager" -verify_arch x86_64
+
+      - name: Upload verified installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: AgentDeck-macOS-x64
+          path: installer/*.dmg
+          if-no-files-found: error

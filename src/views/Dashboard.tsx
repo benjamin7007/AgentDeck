@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { Layers, CheckCircle2, Bot, Plus, Download, AlertTriangle } from "lucide-react";
+import { Layers, CheckCircle2, Bot, Plus, Download, AlertTriangle, Bookmark } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useApp } from "../context/AppContext";
 import { AgentControlSetupCard } from "../components/AgentControlSetupCard";
@@ -111,6 +111,13 @@ export function Dashboard() {
         >
           <Plus className="w-4 h-4 text-tertiary" />
           {t("dashboard.installNew")}
+        </button>
+        <button
+          onClick={() => navigate("/prompts")}
+          className="app-button-secondary flex-1"
+        >
+          <Bookmark className="w-4 h-4 text-tertiary" aria-hidden="true" />
+          {t("sidebar.prompts")}
         </button>
       </div>
 

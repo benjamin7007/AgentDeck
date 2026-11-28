@@ -1,121 +1,42 @@
 <p align="center">
-  <img src="assets/icon.png" width="80" />
+  <img src="assets/workbench-logo.png" alt="" width="112" />
 </p>
 
-<h1 align="center">Skills Manager</h1>
+<h1 align="center">我的 AI 工作台</h1>
 
-<p align="center">
-  一个应用，统一管理所有 AI 编码工具的 Skills。
-</p>
+<p align="center">在一个桌面应用里管理 Agent 的 Skills，收藏和复用常用 Prompt。</p>
 
-<p align="center">
-  <strong><a href="https://skillsmanager.dev/zh">skillsmanager.dev</a></strong>
-</p>
+[English](README.md)
 
-<p align="center">
-  🎬 <a href="https://www.bilibili.com/video/BV1cdpc6PExG/">1.5 分钟介绍（Bilibili）</a>
-  &nbsp;·&nbsp;
-  <a href="https://www.bilibili.com/video/BV1845F6REUu/">完整功能演示（9 分钟）</a>
-  &nbsp;·&nbsp;
-  <a href="https://www.youtube.com/watch?v=DJ9RIX8nbow">Video intro (YouTube)</a>
-</p>
+## 主要功能
 
-<p align="center">
-  <a href="./README.md">English</a>
-</p>
-
-<p align="center">
-  <a href="https://trendshift.io/repositories/23290?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-23290" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/23290" alt="xingkongliang%2Fskills-manager | Trendshift" width="250" height="55"/></a>
-</p>
-
-<p align="center">
-  <a href="https://skills.sh/xingkongliang/skills-manager"><img src="https://skills.sh/b/xingkongliang/skills-manager" alt="skills.sh 上的 manage-skills" /></a>
-</p>
-
-<p align="center">
-  <img src="assets/demo/library.png" width="800" alt="Skills Manager 技能库" />
-</p>
-
-<p align="center"><strong>安装 Skills</strong></p>
-<p align="center"><img src="assets/demo/install-skills.png" width="800" alt="安装 Skills" /></p>
-
-<p align="center"><strong>全局工作区</strong></p>
-<p align="center"><img src="assets/demo/global-workspace.png" width="800" alt="全局工作区" /></p>
-
-<p align="center"><strong>Agent 工作区</strong></p>
-<p align="center"><img src="assets/demo/agent-workspace.png" width="800" alt="Agent 工作区" /></p>
-
-<p align="center"><strong>项目工作区</strong></p>
-<p align="center"><img src="assets/demo/project-workspace.png" width="800" alt="项目工作区" /></p>
-
-<p align="center"><strong>备份与多设备同步</strong></p>
-<p align="center"><img src="assets/demo/backup.png" width="800" alt="备份与多设备同步" /></p>
-
-<p align="center"><strong>设置</strong></p>
-<p align="center"><img src="assets/demo/settings.png" width="800" alt="设置" /></p>
-
-## 功能
-
-<p align="center">
-  <img src="assets/diagram-concept-map.png" width="640" alt="概念图：技能库、Preset、全局工作区、项目工作区、Agent" />
-</p>
-
-- **统一技能库** — 从 Git 仓库、本地目录、`.zip` / `.skill` 文件或 [skills.sh](https://skills.sh) 市场安装技能，统一存放在 `~/.skills-manager`。
-- **技能市场** — 浏览市场上的热门 Skills，用关键词搜索找到需要的那个。
-- **让你的 Agent 管理 Skills** —— Claude Code、Codex、Cursor 等可以替你装一个 skill、部署到另一个 agent、或报告哪个 agent 有什么，走的是驱动 Skills Manager 而不是绕过它直接写 agent 目录——来源、preset、更新追踪和各 agent 的状态都不会丢。Dashboard 上一键完成设置，详见[让你的 Agent 来管理 Skills](#让你的-agent-来管理-skills)。
-- **Preset（预设）** — 将技能分组为命名 Preset。在任意工作区点击 Preset 标签，即可一键为当前 Agent 范围激活或停用其全部技能，激活的 Preset 显示 ✓，部分安装显示数量。应用 Preset 是一次性复制，不是实时同步。
-- **全局工作区** — 每个 Agent 都有自己的页面，列出其全局目录里的所有 Skills（包括不是通过 Skills Manager 安装的），始终反映 Agent 实际看到的内容。可按 Agent 添加或移除 Skills，也可通过「全部 Agents」总览跨所有已安装 Agent 统一管理。
-- **项目工作区** — 查看并管理任意项目的本地 Skills 目录，支持与中央库双向同步。支持嵌套 Skill 目录和导出时按 Agent 分配。
-- **关联工作区** — 将任意目录指定为 Skills 根目录，适合管理不在默认 Agent 路径下的 Skills。作为独立工作区管理，不参与全局 Preset 同步。
-- **多工具同步** — 一键将技能同步到任意支持的工具，支持软链接和复制两种模式。每张 Skill 卡片会为每个已启用 Agent 显示一个图标角标，点击角标即可直接在卡片上为该 Agent 安装或移除这个 Skill，角标会实时反映同步状态。
-- **「添加 Skills」弹层** — 任意工作区点击 **+ 添加 Skills** 即可打开统一的挑选弹层：搜索中央库，用始终可见的 Agent 标签切换目标（含一键全选/清空），一次提交批量添加多个 Skills。
-- **批量操作** — 多选技能后批量启用/禁用、导出或删除。项目工作区中的项目 Skills 也支持批量启用/禁用。
-- **技能标签** — 为技能添加标签，用于归类同类技能，并按来源或标签筛选；新增的 **未标签** 过滤项可快速定位漏打标签的 Skills。
-- **更新检查** — 为 Git 类技能检查远端更新；本地技能支持重新导入。
-- **文档预览** — 直接在应用内查看 `SKILL.md` / `README.md`。
-- **自定义工具** — 添加自定义 Agent/工具并指定 Skills 目录，也可覆盖内置工具的默认路径。
-- **备份与多设备同步** — 一次 GitHub 登录（或任意 Git 远端）接入私有备份仓库，之后自动备份、多台设备自动保持一致。合并以技能为单位——一台改名、另一台改内容会自动组合；真冲突不阻塞不覆盖，本机版本保留待你三选一处理。快照版本随时可恢复。
-- **活动日志 & 导出日志** — 应用会记录本地的安装/移除/更新/同步操作。在 **设置 → 导出日志** 可把最近日志和活动记录打包成压缩文件，方便提交 Issue 时附上。
-- **灵活的应用设置** — 在一个页面里配置仓库路径、同步模式、主题、字号、语言、托盘行为、代理、Git 远程、更新检查，以及 Agent 在全应用中的显示顺序。
-- **应用内更新** — 有新版本时应用会主动提醒，并在 macOS 和 Windows 上直接完成安装。不会自行下载或安装：检查只负责告知，安装和重启各需一次点击。
-
-## 安装
-
-### macOS
-
-使用 [Homebrew](https://brew.sh) 安装：
-
-```bash
-brew install --cask skills-manager
-```
-
-也可以从 [最新 Release](https://github.com/xingkongliang/skills-manager/releases/latest) 直接下载 `.dmg`。
-
-### Windows 和 Linux
-
-从 [最新 Release](https://github.com/xingkongliang/skills-manager/releases/latest) 下载对应平台的安装包：Windows 为 `.exe` 或 `.msi`，Linux 为 `.AppImage`、`.deb` 或 `.rpm`（提供 x64 和 arm64）。
-
-Windows 也可以用 [Scoop](https://scoop.sh) 安装：
-
-```powershell
-scoop bucket add extras
-scoop install extras/skills-manager
-```
-
-所有安装包都自带 CLI，位置见 [二进制放在哪](#二进制放在哪)。
+- **Skill 管理**：从本地目录、Git 仓库、压缩包或市场导入 Skill，部署到 Claude Code、Codex、Cursor 等工具。支持全局和项目工作区、Preset 以及技能库备份。
+- **Prompt 收藏**：新建、编辑、打标签、搜索和标星。在正文中写 `{{文件}}` 这样的变量，填值后可以预览并一键复制。Prompt 存储在当前应用环境本地，Git 技能库备份只包含 Skill 相关数据。
 
 ## 快速上手
 
-1. 从本地目录、Git 仓库、压缩包或市场安装 Skills。
-2. 从侧边栏进入 **全局工作区**，选择一个 Agent（如 Claude Code）。
-3. 点击 **Preset** 标签为该 Agent 一键激活对应 Skills，或点 **+ 添加 Skills** 从技能库挑选并即时切换目标 Agent。激活的 Preset 显示 ✓，部分安装显示计数角标。
-4. 如需管理项目本地 Skills，打开 **项目工作区**，同样使用 Preset 标签，或通过 **+ 添加 Skills** 弹层用多 Agent 目标选择器挑选。
-5. 在 **设置** 中配置 Agent 路径、自定义工具、主题、语言、代理和 Git 偏好。
-6. 如果需要历史版本或多机同步，从侧边栏打开 **备份** 页，点击 **使用 GitHub 登录**——之后备份和跨设备同步都会自动进行。
+1. 打开「安装技能」导入 Skill，再进入「全局工作区」或项目工作区，选择要部署的 Agent。
+2. 从首页或侧栏打开「Prompt 收藏」，点击「新建 Prompt」。在正文中输入 `请审查 {{文件}}，列出最重要的问题。`，填写文件名后点击「复制 Prompt」。
+3. 如需为技能库保留历史版本或在多台设备间同步，打开「备份」配置 Git。
+
+## 安装与开发
+
+已提供的桌面安装包见[项目发行页](https://github.com/benjamin7007/AgentDeck/releases)。从源码运行需要 Node.js 20.19+ 或 22.12+、稳定版 Rust，以及对应平台的 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。
+
+```bash
+git clone https://github.com/benjamin7007/AgentDeck.git
+cd AgentDeck
+npm ci
+npm run tauri:dev
+```
+
+浏览器预览可用 `npm run dev`，然后访问 `http://127.0.0.1:1420/prompts`。浏览器支持 Prompt 收藏操作，技能扫描和部署依赖桌面后端。
+
+前端检查运行 `npm test` 和 `npm run lint`，后端测试运行 `cargo test --manifest-path src-tauri/Cargo.toml`，桌面打包运行 `npm run tauri:build`。
 
 ## 让你的 Agent 来管理 Skills
 
-Claude Code、Codex、Cursor 等可以替你装一个 Skill、把它部署到另一个 Agent、或者报告哪个 Agent 有什么——做法是驱动 Skills Manager，而不是绕过它直接往 Agent 目录里写。这正是来源元数据、Preset 归属、更新追踪和跨 Agent 部署状态得以保全的原因。
+Claude Code、Codex、Cursor 等可以替你装一个 Skill、把它部署到另一个 Agent、或者报告哪个 Agent 有什么——做法是驱动 我的 AI 工作台，而不是绕过它直接往 Agent 目录里写。这正是来源元数据、Preset 归属、更新追踪和跨 Agent 部署状态得以保全的原因。
 
 Dashboard 上有一个一次性入口：勾选哪些 Agent 可以这么做，应用就把 [`manage-skills`](skills/manage-skills/SKILL.md) 装进技能库并只部署给这些 Agent。之后它就是一个普通的库内 Skill——增减 Agent 走它自己卡片上的 Agent 图标行。全程不需要配置 PATH：应用会把自己那份 CLI 发布到 Agent 会去找的位置。
 
@@ -168,22 +89,7 @@ Claude Code · Codex · Cursor · GitHub Copilot · Gemini CLI · GitLab Duo · 
 | 存储 | SQLite（`rusqlite`） |
 | 国际化 | react-i18next |
 
-## 快速开始
-
-### 前置依赖
-
-- Node.js 20.19+ 或 22.12+（Vite 7 的要求）
-- Rust 1.77.2 或更高
-- 当前系统的 [Tauri 依赖](https://v2.tauri.app/start/prerequisites/)
-
-### 开发
-
-```bash
-npm install
-npm run tauri:dev
-```
-
-### CLI
+## CLI
 
 仓库包含一个面向 agent 的 CLI，和桌面应用共用同一套 Rust core——同一个 SQLite 数据库、同一个中央技能库、同一套同步引擎。
 
@@ -224,7 +130,7 @@ npm run cli -- skills adopt ~/.claude/skills --dry-run
 npm run -s cli -- --skills-root /path/to/my-skills --json skills list
 ```
 
-#### Agent 在 WSL 里
+### Agent 在 WSL 里
 
 Windows 版应用无法在 WSL 里建链接，只能复制。如果你的 agent 都装在 WSL 里，请在 WSL 内直接使用 Linux 版 CLI：它在 WSL 里维护自己的技能库，并用真正的软链接部署：
 
@@ -238,7 +144,7 @@ skills-manager-cli skills install ./my-skill
 skills-manager-cli skills deploy my-skill --agent hermes-work
 ```
 
-#### 二进制放在哪
+### 二进制放在哪
 
 应用启动时会把自己那份 CLI 复制到 `~/.skills-manager/bin/skills-manager-cli`，版本永远与正在运行的应用一致，Agent 不需要你改 PATH 就能找到它。旁边的 `.version` 标记只在副本校验通过后才写、每次重新发布前先删——所以一次失败的复制（比如 Windows 上二进制正被占用）绝不会被当成可用的。
 
@@ -254,31 +160,17 @@ npm run cli:install
 
 正式 Release 也会提供 macOS arm64/x64、Windows x64、Linux x64 的独立 CLI 文件。下载对应的 `skills-manager-cli-*`，在 macOS/Linux 添加可执行权限后放入 PATH 即可。
 
-#### 与桌面应用并发使用
+### 与桌面应用并发使用
 
 CLI 和桌面应用共享同一个 SQLite 数据库及仓库锁。CLI 修改 metadata 或 Agent 部署后，桌面应用通常会通过文件监听自动刷新；如果应用当时处于休眠状态，手动刷新一次即可。
 
-### 构建
+## 构建
 
 ```bash
 npm run tauri:build
 npm run cli:build
 ```
 
-## 常见问题
+## 项目来源与许可证
 
-**macOS 打不开应用。** 从 **v1.29.0** 起，发布版本都经过 Apple Developer ID 签名与公证，可以正常打开。如果看到「Apple 无法验证…」或「应用已损坏」，说明你用的是 v1.28.5 或更早的版本，升级即可解决。（升级会改变代码签名，macOS 可能会再问一次 `skills-manager-git-backup` 钥匙串权限，点「始终允许」。）
-
-其它问题——[提个 issue](https://github.com/xingkongliang/skills-manager/issues)，并附上 **设置 → 导出日志** 打出来的压缩包。
-
-## Star 增长
-
-<p align="center">
-  <a href="https://github.com/xingkongliang/star-history-svg">
-    <img src="assets/star-history.svg" width="800" alt="xingkongliang/skills-manager 的 Star History 图" />
-  </a>
-</p>
-
-## License
-
-MIT
+本项目基于 [skills-manager](https://github.com/xingkongliang/skills-manager) 开发，Prompt 模板交互参考了 [prompt-code](https://github.com/karamage/prompt-code)。项目采用 [MIT 许可证](LICENSE)。

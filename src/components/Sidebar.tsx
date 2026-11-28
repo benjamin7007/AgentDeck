@@ -1,9 +1,11 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import workbenchLogo from "../../assets/workbench-logo.png";
 import { DragDropContext, Droppable, Draggable, type DropResult } from "@hello-pangea/dnd";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
   Layers,
+  Bookmark,
   Globe,
   Download,
   CloudUpload,
@@ -168,6 +170,7 @@ export function Sidebar() {
   const NAV_ITEMS = [
     { name: t("sidebar.dashboard"), path: "/", icon: LayoutDashboard },
     { name: t("sidebar.mySkills"), path: "/my-skills", icon: Layers },
+    { name: t("sidebar.prompts"), path: "/prompts", icon: Bookmark },
     { name: t("sidebar.installSkills"), path: "/install", icon: Download },
     { name: t("sidebar.backup"), path: "/backup", icon: CloudUpload },
   ];
@@ -388,8 +391,8 @@ export function Sidebar() {
         {/* App logo — follows the platform's title-bar spacing. */}
         <div className="flex items-center px-3 gap-3 pb-2.5 shrink-0">
           <img
-            src="/icons/32x32.png"
-            alt="logo"
+            src={workbenchLogo}
+            alt=""
             className="w-[24px] h-[24px] shrink-0"
           />
           <span className="text-[17px] font-semibold text-secondary tracking-tight truncate leading-[22px]">

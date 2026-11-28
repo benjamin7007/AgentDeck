@@ -116,7 +116,7 @@ jobs:
           fi
           {
             echo "body<<EOF"
-            echo "## Skills Manager ${{ github.ref_name }}"
+            echo "## My AI Workbench ${{ github.ref_name }}"
             echo ""
             echo "发布日期：\`${RELEASE_DATE}\`"
             echo "${RANGE_LINE}"
@@ -195,8 +195,6 @@ jobs:
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Sign macOS bundles with the Developer ID Application certificate and
           # notarize them with Apple, so a downloaded build opens without any
           # Gatekeeper prompt. Signing alone is not enough: macOS 10.15+ blocks
@@ -210,7 +208,7 @@ jobs:
           APPLE_API_KEY: ${{ startsWith(matrix.platform, 'macos') && secrets.APPLE_API_KEY || '' }}
         with:
           tagName: v__VERSION__
-          releaseName: 'Skills Manager v__VERSION__'
+          releaseName: 'My AI Workbench v__VERSION__'
           releaseBody: ${{ steps.changelog.outputs.body }}
           # Publish only after every platform is verified. v1.29.0 shipped with
           # Windows and Linux assets while both macOS legs were still notarizing,
@@ -219,7 +217,7 @@ jobs:
           # converge on one draft rather than creating four.
           releaseDraft: true
           prerelease: false
-          updaterJsonKeepUniversal: true
+          includeUpdaterJson: false
           args: --target ${{ matrix.target }}
 
       - name: Verify macOS signature and notarization
@@ -259,27 +257,7 @@ jobs:
           }
 
           BUNDLE_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/macos"
-          verify_bundle "built bundle" "$BUNDLE_DIR/skills-manager.app"
-
-          # The .app.tar.gz — not the .app or the .dmg — is what the in-app
-          # updater downloads and unpacks over the running install, so it is the
-          # artifact whose signature and stapled ticket actually decide whether
-          # an updated copy still launches. Verifying only the build directory
-          # would not catch an archive that lost either one.
-          TAR_PATH="$(find "$BUNDLE_DIR" -maxdepth 1 -name '*.app.tar.gz' | head -1)"
-          if [ -z "$TAR_PATH" ]; then
-            echo "No updater archive (*.app.tar.gz) was produced" >&2
-            exit 1
-          fi
-          EXTRACT_DIR="$(mktemp -d)"
-          tar -xzf "$TAR_PATH" -C "$EXTRACT_DIR"
-          EXTRACTED_APP="$(find "$EXTRACT_DIR" -maxdepth 1 -name '*.app' | head -1)"
-          if [ -z "$EXTRACTED_APP" ]; then
-            echo "No .app found inside $TAR_PATH" >&2
-            exit 1
-          fi
-          verify_bundle "updater archive ($(basename "$TAR_PATH"))" "$EXTRACTED_APP"
-          rm -rf "$EXTRACT_DIR"
+          verify_bundle "built bundle" "$BUNDLE_DIR/My AI Workbench.app"
 
           # `|| true`: with pipefail a missing dmg directory would abort the step
           # with a bare exit 1 and no diagnostic.
@@ -390,13 +368,13 @@ jobs:
             --repo "${{ github.repository }}" \
             "$CLI_UPLOAD" --clobber
 
-  verify-updater-assets:
+  verify-release-assets:
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    name: Verify updater assets
+    name: Verify release assets
     steps:
-      - name: Validate updater metadata and signatures
+      - name: Validate installer and CLI assets
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -421,16 +399,6 @@ jobs:
           echo "Assets on the draft release:"
           echo "$asset_names" | sed 's/^/  /'
 
-          if ! echo "$asset_names" | grep -qx 'latest.json'; then
-            echo "Missing updater metadata asset: latest.json" >&2
-            exit 1
-          fi
-
-          if ! echo "$asset_names" | grep -q '\.sig'; then
-            echo "Missing updater signature assets (*.sig)" >&2
-            exit 1
-          fi
-
           fail=0
           for cli_asset in \
             skills-manager-cli-macOS-arm64 \
@@ -443,28 +411,9 @@ jobs:
             fi
           done
 
-          # Draft assets are not served from the public download host, so fetch
-          # latest.json through the authenticated asset endpoint.
-          asset_id=$(echo "$release_json" | jq -r '.assets[] | select(.name == "latest.json") | .id')
-          curl -fsSL \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/octet-stream" \
-            "https://api.github.com/repos/${REPO}/releases/assets/${asset_id}" -o /tmp/latest.json
-
-          # v1.29.0 published with no darwin entries at all because only Windows
-          # and Linux were asserted here, so every shipped platform is checked now.
-          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
-            if ! jq -e --arg p "$platform" '.platforms[$p].signature and .platforms[$p].url' /tmp/latest.json >/dev/null; then
-              echo "latest.json is missing a signed updater entry for ${platform}" >&2
-              fail=1
-            fi
-          done
-
-          # A macOS leg that dies during notarization still leaves the release
-          # looking plausible, so require its user-facing artifacts too.
-          for pattern in '\.dmg$' '\.app\.tar\.gz$'; do
+          for pattern in 'aarch64\.dmg$' 'x64\.dmg$' '\.msi$' '\.deb$'; do
             if ! echo "$asset_names" | grep -qE "$pattern"; then
-              echo "Missing macOS asset matching ${pattern}" >&2
+              echo "Missing installer matching ${pattern}" >&2
               fail=1
             fi
           done
@@ -475,10 +424,10 @@ jobs:
             exit 1
           fi
 
-          echo "Updater assets validation passed"
+          echo "Release assets validation passed"
 
   publish-release:
-    needs: [build, verify-updater-assets]
+    needs: [build, verify-release-assets]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     name: Publish release

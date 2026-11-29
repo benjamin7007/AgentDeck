@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.46.0] - 2026-11-29
+
+### Release Overview
+- Maintain shared personal context across your coding agents, with explicit review and publication.
+
+### User-facing
+- **Personal context** — Edit a local main context, import existing global files, review agent changes, preview distribution, and restore main versions or complete original files. Codex, Claude Code, Gemini CLI and Antigravity are supported; shared physical files appear once.
+- **Reviewed remote backup** — Publish context through the existing Skill backup repository. Incoming versions require local adoption review. A shared repository conflict has its own final-text and destination confirmation before upload. Upgrade other devices before first publication; older clients do not automatically become read-only.
+- **Unlink and remove** — Unlink a target while keeping its file, preview removal of a managed block, or separately confirm removal of the published Git object. Local main context and recoverable history are retained.
+
+### Developer & Governance
+- Added a typed profile merge object, protocol v3 capability checks, destination-bound publication permits, revision-checked journals and target backups. Unreviewed context cannot enter ordinary backup commits, pushes or snapshot tags.
+- Local context operations remain available during Git network operations. Link checks, original line ending preservation and explicit interrupted-publication recovery protect local files.
+
 ## [1.45.0] - 2026-11-14
 
 ### Release Overview

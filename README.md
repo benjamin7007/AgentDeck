@@ -52,6 +52,10 @@ The desktop app stores prompts as Markdown files in the application data directo
 
 Open **Quick access** in the app or press **Ctrl+Shift+Space** on Linux/Windows or **Cmd+Shift+Space** on macOS. Pick a prompt, fill its fields, and paste into the previously focused app. Automatic paste uses X11 on Linux and needs Accessibility permission on macOS. Copy is available when automatic paste cannot run. Clipboard history is opt-in, held in memory, and cleared when disabled or when the app quits.
 
+## Personal context
+
+Use the sidebar to edit a local main context, review agent changes, preview distribution, restore original files and explicitly publish through the existing Skill backup repository. Codex, Claude Code, Gemini CLI and Antigravity are supported. Shared physical files are written once; unmanaged text is preserved. Incoming repository context never replaces the main context automatically. First publication enables protocol v3: upgrade other devices first, because old clients do not automatically become read-only. Two-sided context conflicts pause the shared branch until review. Chat history, automatic memories and project rules are excluded; files must be unlinked UTF-8 text no larger than 256 KiB. Browser mode is preview-only.
+
 ## Let your agents manage skills
 
 Claude Code, Codex, Cursor and the rest can install a skill, deploy it to another agent, or report what is where — by driving My AI Workbench rather than writing into an agent's folder behind its back. That is what keeps source metadata, preset membership, update tracking and cross-agent deployment state intact.

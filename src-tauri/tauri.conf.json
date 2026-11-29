@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "My AI Workbench",
-  "version": "1.45.0",
+  "version": "1.46.0",
   "identifier": "com.benjamin7007.agentdeck",
   "build": {
     "frontendDist": "../dist",

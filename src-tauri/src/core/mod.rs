@@ -20,6 +20,7 @@ pub mod log_sanitize;
 pub mod merge;
 pub mod migrations;
 pub mod panic_log;
+pub mod personal_context;
 pub mod path_guard;
 pub mod project_scanner;
 pub mod removals;

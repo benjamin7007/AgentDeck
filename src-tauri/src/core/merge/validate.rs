@@ -3,13 +3,13 @@
 //! whole merge with zero changes. Self-healing corrections (orphan drops)
 //! happen earlier, as tree-build inputs — never here.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use git2::{ObjectType, Repository, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::protocol::ProtocolFile;
-use super::snapshot::{MAX_SKILL_DEPTH, METADATA_DIR, tree_is_valid_skill_dir};
-use crate::core::sync_metadata::{SkillMetaFile, path_key};
+use super::snapshot::{tree_is_valid_skill_dir, MAX_SKILL_DEPTH, METADATA_DIR};
+use crate::core::sync_metadata::{path_key, SkillMetaFile};
 
 /// Skill directories in `tree` that no metadata claims. Used to grandfather
 /// legacy dirt: dirs that were already unclaimed in a merge INPUT (committed
@@ -66,6 +66,8 @@ fn validate_tree(
     tolerated_unclaimed: &BTreeSet<String>,
     tolerate_metadata_junk: bool,
 ) -> Result<()> {
+    let profile = crate::core::personal_context::repository::read_tree(repo, tree)?;
+    let _ = profile;
     let meta_tree = subtree(repo, tree, METADATA_DIR)
         .context("merged tree validation: .skills-manager missing")?;
 
@@ -102,6 +104,17 @@ fn validate_tree(
                 .to_vec();
             let meta: SkillMetaFile = serde_json::from_slice(&raw)
                 .with_context(|| format!("merged tree validation: skills/{name} unparsable"))?;
+            if meta
+                .path
+                .split('/')
+                .next()
+                .is_some_and(|p| p.eq_ignore_ascii_case("personal-context"))
+                && crate::core::personal_context::repository::enabled(
+                    crate::core::personal_context::repository::tree_protocol(repo, tree)?.as_ref(),
+                )
+            {
+                bail!("PROFILE_TARGET_CONFLICT: a Skill claims the reserved personal-context path");
+            }
             if meta.skill_id != stem {
                 bail!("merged tree validation: skills/{name} skill_id mismatch");
             }

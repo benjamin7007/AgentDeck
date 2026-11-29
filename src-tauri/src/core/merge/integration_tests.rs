@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::core::merge::apply::{self, object_merge_pull_unlocked, recover_on_startup};
-use crate::core::merge::pending::{self, REF_APPLYING, REF_PRE_MERGE, conflict_ref};
+use crate::core::merge::pending::{self, conflict_ref, REF_APPLYING, REF_PRE_MERGE};
 use crate::core::merge::protocol;
-use crate::core::merge::resolve::{ResolveAction, resolve_conflict_unlocked};
+use crate::core::merge::resolve::{resolve_conflict_unlocked, ResolveAction};
 use crate::core::skill_store::SkillStore;
 use crate::core::sync_metadata::{self, SkillMetaFile, SourceMeta};
 use crate::core::{central_repo, git_backup};
@@ -41,7 +41,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.email=test@example.com", "-c", "user.name=Raw Git"])
+        .args([
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=Raw Git",
+        ])
         .args(args)
         .output()
         .unwrap();
@@ -64,7 +69,11 @@ fn setup() -> Env {
         .unwrap()
         .status
         .success());
-    Env { _guard: guard, _tmp: tmp, remote }
+    Env {
+        _guard: guard,
+        _tmp: tmp,
+        remote,
+    }
 }
 
 impl Env {
@@ -74,11 +83,19 @@ impl Env {
         let skills = base.join("skills");
         std::fs::create_dir_all(&skills).unwrap();
         let store = SkillStore::new(&base.join("db.sqlite")).unwrap();
-        let dev = Device { base, skills, store, name: "Device A" };
+        let dev = Device {
+            base,
+            skills,
+            store,
+            name: "Device A",
+        };
         dev.activate();
         git(&dev.skills, &["init", "-b", "main"]);
         git_backup::configure_device_identity(&dev.skills, dev.name).unwrap();
-        git(&dev.skills, &["remote", "add", "origin", self.remote.to_str().unwrap()]);
+        git(
+            &dev.skills,
+            &["remote", "add", "origin", self.remote.to_str().unwrap()],
+        );
         dev
     }
 
@@ -96,7 +113,12 @@ impl Env {
             .status
             .success());
         let store = SkillStore::new(&base.join("db.sqlite")).unwrap();
-        let dev = Device { base, skills, store, name: "Device B" };
+        let dev = Device {
+            base,
+            skills,
+            store,
+            name: "Device B",
+        };
         dev.activate();
         git_backup::configure_device_identity(&dev.skills, dev.name).unwrap();
         dev.reindex();
@@ -250,7 +272,10 @@ fn content_edit_plus_rename_compose_and_both_directions_converge() {
 
     // Expose A's pre-merge tip as the remote main so B merges the exact
     // mirrored pair (ours = rename, theirs = content edit).
-    git(&a.skills, &["push", "-f", "origin", &format!("{x_sha}:refs/heads/main")]);
+    git(
+        &a.skills,
+        &["push", "-f", "origin", &format!("{x_sha}:refs/heads/main")],
+    );
     let summary_b = b.pull();
     assert!(summary_b.new_conflicts.is_empty(), "{summary_b:?}");
     assert_eq!(b.skill_md("beta"), "edited on A");
@@ -673,11 +698,14 @@ fn legacy_dirt_does_not_brick_the_merge() {
     .unwrap();
     std::fs::write(b.skills.join("alpha/SKILL.md"), "edited on B").unwrap();
     git(&b.skills, &["add", "-A"]);
-    git(&b.skills, &[
+    git(
+        &b.skills,
+        &[
         "commit",
         "-m",
         "backup: edit + leaked tmp file\n\nSkills-Manager-Protocol: 2",
-    ]);
+        ],
+    );
     b.reindex();
     b.push();
     // Preconditions: the junk really is in the remote history.
@@ -743,7 +771,10 @@ fn crash_between_ref_move_and_checkout(dev: &Device) -> (git2::Oid, git2::Oid) {
     let mut edits = std::collections::BTreeMap::new();
     edits.insert(
         "incoming/SKILL.md".to_string(),
-        super::treebuild::TreeEdit::PutBlob { oid: blob, mode: 0o100644 },
+        super::treebuild::TreeEdit::PutBlob {
+            oid: blob,
+            mode: 0o100644,
+        },
     );
     let tree_oid =
         super::treebuild::apply_tree_edits(&repo, Some(&old_commit.tree().unwrap()), &edits)
@@ -755,7 +786,9 @@ fn crash_between_ref_move_and_checkout(dev: &Device) -> (git2::Oid, git2::Oid) {
             None,
             &sig,
             &sig,
-            &protocol::app_commit_message("sync: merge remote skill changes (1 updated, 0 kept local, 0 conflicts)"),
+            &protocol::app_commit_message(
+                "sync: merge remote skill changes (1 updated, 0 kept local, 0 conflicts)",
+            ),
             &tree,
             &[&old_commit],
         )
@@ -869,21 +902,40 @@ fn heal_rewrites_stale_conflict_ref_after_re_declaration() {
         sha
     };
     let p1 = mk_side("side1", "theirs v1");
-    git(&a.skills, &[
-        "merge", "--no-ff", "-s", "ours",
-        "-m", "sync: merge\n\nSkills-Manager-Protocol: 2\nSkills-Manager-Conflicts: skill-1",
+    git(
+        &a.skills,
+        &[
+            "merge",
+            "--no-ff",
+            "-s",
+            "ours",
+            "-m",
+            "sync: merge\n\nSkills-Manager-Protocol: 2\nSkills-Manager-Conflicts: skill-1",
         "side1",
-    ]);
-    git(&a.skills, &[
-        "commit", "--allow-empty",
-        "-m", "resolve\n\nSkills-Manager-Protocol: 2\nSkills-Manager-Resolved: skill-1",
-    ]);
+        ],
+    );
+    git(
+        &a.skills,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "resolve\n\nSkills-Manager-Protocol: 2\nSkills-Manager-Resolved: skill-1",
+        ],
+    );
     let p2 = mk_side("side2", "theirs v2");
-    git(&a.skills, &[
-        "merge", "--no-ff", "-s", "ours",
-        "-m", "sync: merge\n\nSkills-Manager-Protocol: 2\nSkills-Manager-Conflicts: skill-1",
+    git(
+        &a.skills,
+        &[
+            "merge",
+            "--no-ff",
+            "-s",
+            "ours",
+            "-m",
+            "sync: merge\n\nSkills-Manager-Protocol: 2\nSkills-Manager-Conflicts: skill-1",
         "side2",
-    ]);
+        ],
+    );
 
     let repo = git2::Repository::open(&a.skills).unwrap();
     let head = repo.head().unwrap().target().unwrap();
@@ -953,7 +1005,10 @@ fn old_client_line_merge_blocks_object_merge() {
     std::fs::write(b.skills.join("alpha/extra.md"), "main edit").unwrap();
     git(&b.skills, &["add", "-A"]);
     git(&b.skills, &["commit", "-m", "main edit"]);
-    git(&b.skills, &["merge", "--no-ff", "-m", "old client merge", "side"]);
+    git(
+        &b.skills,
+        &["merge", "--no-ff", "-m", "old client merge", "side"],
+    );
     git(&b.skills, &["push", "origin", "main"]);
 
     a.activate();
@@ -1093,4 +1148,83 @@ fn ignored_file_in_the_way_blocks_with_guidance() {
         std::fs::read_to_string(a.skills.join("beta/debug.log")).unwrap(),
         "precious local data"
     );
+}
+
+fn publish_profile_fixture(dev: &Device, text: &str) {
+    use crate::core::personal_context::{repository, service::ProfileService};
+    dev.activate();
+    let base = dev.base.canonicalize().unwrap();
+    let revision = {
+        let mut service = ProfileService::new(base.clone(), Vec::new()).unwrap();
+        let revision = service.snapshot().unwrap().revision;
+        service.save(&revision, text, "edit").unwrap();
+        service.snapshot().unwrap().revision
+    };
+    repository::approved_export(&base, &dev.skills, &revision).unwrap();
+    dev.commit("publish reviewed profile");
+}
+
+#[test]
+fn profile_fast_forward_does_not_adopt_into_local_active_context() {
+    let env = setup();
+    let a = env.device_a();
+    a.write_skill("one", "one", "base skill");
+    publish_profile_fixture(&a, "first profile");
+    a.push();
+    let b = env.device_b();
+    assert!(!b.base.join("personal-context/ACTIVE.md").exists());
+    publish_profile_fixture(&a, "remote profile update");
+    a.push();
+    b.pull();
+    assert_eq!(
+        std::fs::read_to_string(b.skills.join("personal-context/PROFILE.md")).unwrap(),
+        "remote profile update"
+    );
+    assert!(!b.base.join("personal-context/ACTIVE.md").exists());
+}
+
+#[test]
+fn profile_conflict_pauses_shared_merge_then_review_keeps_skill_changes() {
+    use crate::core::personal_context::{repository, service::ProfileService};
+    let env = setup();
+    let a = env.device_a();
+    a.write_skill("one", "one", "base skill");
+    publish_profile_fixture(&a, "base profile");
+    a.push();
+    let b = env.device_b();
+    publish_profile_fixture(&b, "B profile");
+    a.write_skill("one", "one", "skill changed on A");
+    publish_profile_fixture(&a, "A profile");
+    a.push();
+    let old_head = git(&b.skills, &["rev-parse", "HEAD"]);
+    assert!(b.pull_err().to_string().contains("PROFILE_SYNC_CONFLICT"));
+    assert_eq!(git(&b.skills, &["rev-parse", "HEAD"]), old_head);
+    assert_eq!(b.skill_md("one"), "base skill");
+    let revision = {
+        let mut service = ProfileService::new(b.base.canonicalize().unwrap(), Vec::new()).unwrap();
+        let revision = service.snapshot().unwrap().revision;
+        service
+            .save(&revision, "A and B reviewed", "merge")
+            .unwrap();
+        service.snapshot().unwrap().revision
+    };
+    let repo = git2::Repository::open(&b.skills).unwrap();
+    repository::approve_merge(
+        &b.skills,
+        &old_head,
+        &repository::remote_head(&repo),
+        &revision,
+    )
+    .unwrap();
+    b.pull();
+    assert_eq!(b.skill_md("one"), "skill changed on A");
+    assert_eq!(
+        std::fs::read_to_string(b.skills.join(repository::PROFILE_PATH)).unwrap(),
+        "A and B reviewed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.base.join("personal-context/ACTIVE.md")).unwrap(),
+        "A and B reviewed"
+    );
+    git_backup::push_unlocked(&b.skills).unwrap();
 }

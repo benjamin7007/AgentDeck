@@ -249,7 +249,7 @@ fn pending_active_journal_finishes_after_restart_once_without_overwriting_newer_
     assert_eq!(s.history().unwrap().len(), 2);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn hardlinked_agent_file_is_reported_as_unavailable_without_mutation() {
     let (tmp, base, targets) = fixture();
@@ -260,4 +260,24 @@ fn hardlinked_agent_file_is_reported_as_unavailable_without_mutation() {
     let snap = s.snapshot().unwrap();
     assert!(snap.targets[0].error.is_some());
     assert_eq!(fs::read_to_string(outside).unwrap(), "Only this agent\n");
+}
+
+#[test]
+fn target_backups_restore_the_complete_original_after_preview_and_revision_check() {
+    let (_tmp, base, targets) = fixture();
+    let path = targets[0].path();
+    let original = fs::read_to_string(&path).unwrap();
+    let mut s = ProfileService::new(base, targets).unwrap();
+    initial_distribution(&mut s);
+    let backup = s.target_backups().unwrap().remove(0);
+    assert_eq!(backup.before_text, original);
+    let preview = s.preview_target_restore(&backup.id).unwrap();
+    fs::write(&path, "newer external edit").unwrap();
+    assert!(s.apply(&preview.id).unwrap()[0].error.is_some());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "newer external edit");
+    let preview = s.preview_target_restore(&backup.id).unwrap();
+    assert_eq!(preview.items[0].after_text, original);
+    assert!(s.apply(&preview.id).unwrap()[0].error.is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert_eq!(s.active().unwrap().text, "shared");
 }

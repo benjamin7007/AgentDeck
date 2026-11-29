@@ -281,6 +281,7 @@ fn detect_upstream_health(dir: &Path, has_remote: bool) -> String {
 }
 
 pub(crate) fn init_repo_unlocked(skills_dir: &Path, device_name: &str) -> Result<()> {
+    crate::core::personal_context::repository::guard_worktree(skills_dir)?;
     if skills_dir.join(".git").exists() {
         anyhow::bail!("Already a git repository");
     }
@@ -321,7 +322,10 @@ pub(crate) fn init_repo_unlocked(skills_dir: &Path, device_name: &str) -> Result
         &[
             "commit",
             "-m",
-            &protocol::app_commit_message("Initial skill library snapshot"),
+            &crate::core::personal_context::repository::reviewed_message(
+                skills_dir,
+                "Initial skill library snapshot",
+            )?,
         ],
     )?;
 
@@ -449,6 +453,7 @@ pub(crate) fn has_uncommitted_changes(skills_dir: &Path) -> Result<bool> {
 }
 
 pub(crate) fn commit_all_unlocked(skills_dir: &Path, message: &str) -> Result<()> {
+    crate::core::personal_context::repository::guard_worktree(skills_dir)?;
     ensure_repo(skills_dir)?;
     ensure_gitignore(skills_dir)?;
     // Cleanup, not a precondition: a failure here means the backup carries a few
@@ -480,7 +485,11 @@ pub(crate) fn commit_all_unlocked(skills_dir: &Path, message: &str) -> Result<()
 
     run_git_checked(
         skills_dir,
-        &["commit", "-m", &protocol::app_commit_message(message)],
+        &[
+            "commit",
+            "-m",
+            &crate::core::personal_context::repository::reviewed_message(skills_dir, message)?,
+        ],
     )?;
     log::info!("git commit: committed staged changes");
     Ok(())
@@ -536,6 +545,7 @@ pub fn prune_hidden_refs_on_remote(skills_dir: &Path) -> Result<usize> {
 /// commit may be empty — "keep local" changes nothing in the tree yet must
 /// still record the resolution for other devices.
 pub(crate) fn commit_resolution_unlocked(skills_dir: &Path, full_message: &str) -> Result<()> {
+    crate::core::personal_context::repository::guard_worktree(skills_dir)?;
     ensure_repo(skills_dir)?;
     ensure_gitignore(skills_dir)?;
     // Cleanup, not a precondition: a failure here means the backup carries a few
@@ -549,7 +559,9 @@ pub(crate) fn commit_resolution_unlocked(skills_dir: &Path, full_message: &str) 
     }
     protocol::ensure_protocol_file(skills_dir)?;
     run_git_checked(skills_dir, &["add", "-A"])?;
-    run_git_checked(skills_dir, &["commit", "--allow-empty", "-m", full_message])?;
+    let message =
+        crate::core::personal_context::repository::reviewed_message(skills_dir, full_message)?;
+    run_git_checked(skills_dir, &["commit", "--allow-empty", "-m", &message])?;
     Ok(())
 }
 
@@ -560,6 +572,7 @@ pub fn push(skills_dir: &Path) -> Result<()> {
 }
 
 pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
+    crate::core::personal_context::repository::guard_push(skills_dir)?;
     ensure_repo(skills_dir)?;
 
     let branch = run_git(skills_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -611,6 +624,9 @@ pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
         let missing_tag_refs: Vec<String> = local_snapshot_tags
             .into_iter()
             .filter(|tag| !remote_snapshot_tags.contains(tag))
+            .filter(|tag| {
+                crate::core::personal_context::repository::safe_snapshot_tag(skills_dir, tag)
+            })
             .map(|tag| format!("refs/tags/{tag}"))
             .collect();
 
@@ -674,6 +690,9 @@ fn push_via_git2(skills_dir: &Path, branch: &str, url: &str) -> Result<()> {
         let missing_tag_refs: Vec<String> = local_snapshot_tags
             .into_iter()
             .filter(|tag| !remote_snapshot_tags.contains(tag))
+            .filter(|tag| {
+                crate::core::personal_context::repository::safe_snapshot_tag(skills_dir, tag)
+            })
             .map(|tag| format!("refs/tags/{tag}:refs/tags/{tag}"))
             .collect();
 
@@ -732,6 +751,9 @@ pub(crate) fn fetch_branch(skills_dir: &Path, branch: &str) -> Result<()> {
 /// conflicting case aborts below), and every later object merge re-validates
 /// its own output (§7), so trusting our own stamped line merges is sound.
 pub(crate) fn merge_branch_system(skills_dir: &Path, branch: &str) -> Result<()> {
+    if crate::core::personal_context::repository::enabled_repo(skills_dir)? {
+        anyhow::bail!("PROFILE_PROTOCOL: legacy line merge is disabled for profile repositories");
+    }
     let message = protocol::app_commit_message("sync: merge remote skill changes (line merge)");
     if let Err(e) = run_git(
         skills_dir,
@@ -868,6 +890,7 @@ pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, tag: &str) ->
     }
     let safety_tag = create_snapshot_tag_unlocked(skills_dir)?;
 
+    crate::core::personal_context::repository::prepare_restore(skills_dir, tag)?;
     let restore_result: Result<()> = (|| {
         // Align working tree + index to snapshot tree exactly (including deletions),
         // then commit as a forward change.
@@ -882,6 +905,7 @@ pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, tag: &str) ->
         if let Err(e) = apply_oversized_exclusions(skills_dir, SKILL_SIZE_LIMIT_BYTES) {
             log::warn!("backup size: exclusion scan failed (continuing): {e:#}");
         }
+        crate::core::personal_context::repository::guard_worktree(skills_dir)?;
         run_git_checked(skills_dir, &["add", "-A"])?;
 
         let changed = run_git(skills_dir, &["status", "--porcelain"])?;
@@ -891,10 +915,10 @@ pub(crate) fn restore_snapshot_version_unlocked(skills_dir: &Path, tag: &str) ->
                 &[
                     "commit",
                     "-m",
-                    &protocol::app_commit_message(&format!(
-                        "restore: switch skills library to {}",
-                        tag
-                    )),
+                    &crate::core::personal_context::repository::reviewed_message(
+                        skills_dir,
+                        &format!("restore: switch skills library to {}", tag),
+                    )?,
                 ],
             )?;
         }
@@ -963,7 +987,10 @@ pub(crate) fn reclone_from_remote_unlocked(
     let git_dir = skills_dir.join(".git");
     if !git_dir.exists() {
         let local_copies = clone_into_unlocked(skills_dir, url, set_aside)?;
-        return Ok(RecloneOutcome { kept_git: None, local_copies });
+        return Ok(RecloneOutcome {
+            kept_git: None,
+            local_copies,
+        });
     }
 
     log::info!("git reclone: re-cloning from remote, preserving local skills");
@@ -988,7 +1015,10 @@ pub(crate) fn reclone_from_remote_unlocked(
                 );
                 Some(git_backup)
             };
-            Ok(RecloneOutcome { kept_git, local_copies })
+            Ok(RecloneOutcome {
+                kept_git,
+                local_copies,
+            })
         }
         Err(e) => {
             // clone_into_unlocked has put the skill files back without a
@@ -1103,6 +1133,8 @@ pub(crate) fn clone_into_unlocked(
         }
     };
 
+    let clone_result = clone_result
+        .and_then(|()| crate::core::personal_context::repository::validate_tip(skills_dir));
     if let Err(e) = clone_result {
         // A partial git2 clone can leave a half-created target (system git
         // cleans up after itself); clear it so a retry doesn't hit "already
@@ -1227,7 +1259,10 @@ fn put_back_pre_clone_library(
         _ => Ok(()),
     };
     if let Err(reason) = cleared.and_then(|()| std::fs::rename(backup, skills_dir)) {
-        let not_back = LibraryNotPutBack { backup: backup.to_path_buf(), reason };
+        let not_back = LibraryNotPutBack {
+            backup: backup.to_path_buf(),
+            reason,
+        };
         return Err(anyhow::Error::new(not_back).context(format!("{cause:#}")));
     }
     Err(cause)
@@ -1619,7 +1654,10 @@ fn rewrite_gitignore_section(skills_dir: &Path, section_lines: &[String]) -> Res
         kept.extend(section_lines.iter().cloned());
         kept.push(OVERSIZED_SECTION_END.to_string());
     }
-    std::fs::write(&gitignore, format!("{}\n", kept.join("\n").trim_end_matches('\n')))?;
+    std::fs::write(
+        &gitignore,
+        format!("{}\n", kept.join("\n").trim_end_matches('\n')),
+    )?;
     Ok(())
 }
 
@@ -1820,11 +1858,7 @@ fn run_git_env(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<S
 /// `NETWORK_TIMEOUT` elapses — then kill it and report a timeout. Both
 /// pipes drain on threads so a chatty remote never wedges the child on a
 /// full pipe while the parent waits.
-fn run_git_env_killable(
-    dir: &Path,
-    args: &[&str],
-    envs: &[(String, String)],
-) -> Result<String> {
+fn run_git_env_killable(dir: &Path, args: &[&str], envs: &[(String, String)]) -> Result<String> {
     run_git_env_killable_with_timeout(dir, args, envs, NETWORK_TIMEOUT)
 }
 
@@ -1990,6 +2024,13 @@ fn merge_backup(backup: &Path, target: &Path) -> Result<()> {
         let entry = entry?;
         let name = entry.file_name();
         let dest = target.join(&name);
+        if name == "personal-context"
+            && backup
+                .join(crate::core::personal_context::repository::META_PATH)
+                .exists()
+        {
+            continue;
+        }
         // `symlink_metadata`: a dangling symlink in the clone is taken, never
         // a path to write through.
         if name != ".git" && std::fs::symlink_metadata(&dest).is_err() {
@@ -2371,7 +2412,11 @@ mod tests {
         init_repo_unlocked(dir, "Device A").unwrap();
         let body = run_git(dir, &["log", "-1", "--format=%B"]).unwrap();
         assert!(protocol::has_protocol_trailer(&body), "init: {body}");
-        run_git(dir, &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"]).unwrap();
+        run_git(
+            dir,
+            &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"],
+        )
+        .unwrap();
 
         // A pre-protocol snapshot: simulate by committing a tree with the
         // marker removed, tagging it, then restoring it.
@@ -2387,7 +2432,11 @@ mod tests {
         assert!(safety.starts_with("sm-v-"));
         let body = run_git(dir, &["log", "-1", "--format=%B"]).unwrap();
         assert!(protocol::has_protocol_trailer(&body), "restore: {body}");
-        run_git(dir, &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"]).unwrap();
+        run_git(
+            dir,
+            &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"],
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2421,13 +2470,24 @@ mod tests {
         // A protocol-era commit follows.
         std::fs::write(dir.join("skill-a/SKILL.md"), "v2").unwrap();
         commit_all_unlocked(dir, "backup").unwrap();
-        run_git(dir, &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"]).unwrap();
+        run_git(
+            dir,
+            &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"],
+        )
+        .unwrap();
 
         // Restoring the pre-protocol snapshot must not resurrect a
         // marker-less tree: the restore commit re-adds protocol.json (sticky).
         restore_snapshot_version_unlocked(dir, &old_tag).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("skill-a/SKILL.md")).unwrap(), "v1");
-        run_git(dir, &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("skill-a/SKILL.md")).unwrap(),
+            "v1"
+        );
+        run_git(
+            dir,
+            &["cat-file", "-e", "HEAD:.skills-manager/protocol.json"],
+        )
+        .unwrap();
         let body = run_git(dir, &["log", "-1", "--format=%B"]).unwrap();
         assert!(protocol::has_protocol_trailer(&body), "restore: {body}");
     }
@@ -2709,7 +2769,12 @@ mod tests {
             .success());
         run_git_checked(
             dir,
-            &["remote", "add", "origin", "https://github.com/acme/repo.git"],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/repo.git",
+            ],
         )
         .unwrap();
 
@@ -2811,10 +2876,19 @@ mod tests {
             &["update-ref", "refs/skills-manager/conflict/skill-x", "HEAD"],
         )
         .unwrap();
-        run_git_checked(&work, &["update-ref", "refs/skills-manager/pre-merge", "HEAD"]).unwrap();
         run_git_checked(
             &work,
-            &["push", "origin", "refs/skills-manager/conflict/skill-x", "refs/skills-manager/pre-merge"],
+            &["update-ref", "refs/skills-manager/pre-merge", "HEAD"],
+        )
+        .unwrap();
+        run_git_checked(
+            &work,
+            &[
+                "push",
+                "origin",
+                "refs/skills-manager/conflict/skill-x",
+                "refs/skills-manager/pre-merge",
+            ],
         )
         .unwrap();
         let leaked = run_git(&work, &["ls-remote", "origin", "refs/skills-manager/*"]).unwrap();
@@ -2825,7 +2899,11 @@ mod tests {
         let after = run_git(&work, &["ls-remote", "origin", "refs/skills-manager/*"]).unwrap();
         assert!(after.trim().is_empty(), "remote hidden refs must be gone: {after}");
         // Branch and local functional refs are untouched.
-        run_git(&work, &["rev-parse", "refs/skills-manager/conflict/skill-x"]).unwrap();
+        run_git(
+            &work,
+            &["rev-parse", "refs/skills-manager/conflict/skill-x"],
+        )
+        .unwrap();
         run_git(&work, &["rev-parse", "refs/skills-manager/pre-merge"]).unwrap();
         let heads = run_git(&work, &["ls-remote", "--heads", "origin"]).unwrap();
         assert!(heads.contains("refs/heads/main"));
@@ -2960,18 +3038,32 @@ mod tests {
 
     /// A bare `main` remote holding `files`, plus the seed checkout that
     /// pushed it (stands in for "another machine").
-    fn seeded_remote(root: &Path, files: &[(&str, &str)]) -> (std::path::PathBuf, std::path::PathBuf) {
+    fn seeded_remote(
+        root: &Path,
+        files: &[(&str, &str)],
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
         let remote = root.join("remote.git");
         let seed = root.join("seed");
         std::fs::create_dir_all(&seed).unwrap();
-        git_ok(root, &["init", "--bare", "--initial-branch=main", remote.to_str().unwrap()]);
+        git_ok(
+            root,
+            &[
+                "init",
+                "--bare",
+                "--initial-branch=main",
+                remote.to_str().unwrap(),
+            ],
+        );
         git_ok(&seed, &["init", "-b", "main"]);
         for (rel, content) in files {
             write_file(&seed.join(rel), content);
         }
         git_ok(&seed, &["add", "-A"]);
         git_ok(&seed, &["commit", "-m", "seed"]);
-        git_ok(&seed, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git_ok(
+            &seed,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
         git_ok(&seed, &["push", "-u", "origin", "main"]);
         (remote, seed)
     }
@@ -3048,19 +3140,31 @@ mod tests {
                 ("identical-skill/SKILL.md", "same\n"),
                 ("identical-skill/r\u{e9}sum\u{e9}.md", "cv\n"),
                 ("remote-skill/SKILL.md", "theirs\n"),
-                (".skills-manager/protocol.json", "{\"from\":\"remote\"}\n"),
+                (
+                    ".skills-manager/protocol.json",
+                    "{\"schema_version\":1,\"merge_protocol\":2,\"from\":\"remote\"}\n",
+                ),
                 (".gitignore", "remote-only-rule/\n"),
             ],
         );
         let skills = tmp.path().join("skills");
         // Same content: line endings and compiled-Python leftovers aside.
         write_file(&skills.join("identical-skill/SKILL.md"), "same\r\n");
-        write_file(&skills.join("identical-skill/__pycache__/x.cpython-312.pyc"), "junk");
+        write_file(
+            &skills.join("identical-skill/__pycache__/x.cpython-312.pyc"),
+            "junk",
+        );
         // The same name, decomposed (as macOS apps may create it).
-        write_file(&skills.join("identical-skill/re\u{301}sume\u{301}.md"), "cv\n");
+        write_file(
+            &skills.join("identical-skill/re\u{301}sume\u{301}.md"),
+            "cv\n",
+        );
         write_file(&skills.join("local-only-skill/SKILL.md"), "mine\n");
         // App metadata differs on every machine; the remote's copy wins.
-        write_file(&skills.join(".skills-manager/protocol.json"), "{\"from\":\"local\"}\n");
+        write_file(
+            &skills.join(".skills-manager/protocol.json"),
+            "{\"schema_version\":1,\"merge_protocol\":2,\"from\":\"local\"}\n",
+        );
         write_file(&skills.join(".gitignore"), "local-only-rule/\n");
 
         clone_into_unlocked(&skills, remote.to_str().unwrap(), &[]).unwrap();
@@ -3075,7 +3179,7 @@ mod tests {
         assert_eq!(read_normalized(&skills.join("local-only-skill/SKILL.md")), "mine\n");
         assert_eq!(
             read_normalized(&skills.join(".skills-manager/protocol.json")),
-            "{\"from\":\"remote\"}\n"
+            "{\"schema_version\":1,\"merge_protocol\":2,\"from\":\"remote\"}\n"
         );
         assert!(siblings_named(&skills, "skills-backup-before-clone").is_empty());
     }
@@ -3121,12 +3225,20 @@ mod tests {
             ],
         );
         let skills = tmp.path().join("skills");
-        for name in ["linked-skill", "ignore-skill", "nested-repo-skill", "plain-skill"] {
+        for name in [
+            "linked-skill",
+            "ignore-skill",
+            "nested-repo-skill",
+            "plain-skill",
+        ] {
             write_file(&skills.join(name).join("SKILL.md"), "same\n");
         }
         std::os::unix::fs::symlink("SKILL.md", skills.join("linked-skill/AGENTS.md")).unwrap();
         write_file(&skills.join("ignore-skill/.gitignore"), "data/\n");
-        write_file(&skills.join("nested-repo-skill/.git/HEAD"), "ref: refs/heads/main\n");
+        write_file(
+            &skills.join("nested-repo-skill/.git/HEAD"),
+            "ref: refs/heads/main\n",
+        );
         // Clutter that regenerates is not worth stopping for, nor is an empty
         // directory (git stores none, so every such skill would differ).
         write_file(&skills.join("plain-skill/.DS_Store"), "x");
@@ -3236,7 +3348,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(
             tmp.path(),
-            &[("edited-skill/SKILL.md", "remote version\n"), ("identical-skill/SKILL.md", "same\n")],
+            &[
+                ("edited-skill/SKILL.md", "remote version\n"),
+                ("identical-skill/SKILL.md", "same\n"),
+            ],
         );
         let skills = tmp.path().join("skills");
         write_file(&skills.join("edited-skill/SKILL.md"), "local edit\n");
@@ -3244,7 +3359,11 @@ mod tests {
         write_file(&skills.join("identical-skill/SKILL.md"), "same\n");
         write_file(&skills.join("local-only-skill/SKILL.md"), "mine\n");
 
-        let copies = clone_into_unlocked(&skills, remote.to_str().unwrap(), &["edited-skill".to_string()])
+        let copies = clone_into_unlocked(
+            &skills,
+            remote.to_str().unwrap(),
+            &["edited-skill".to_string()],
+        )
             .unwrap()
             .expect("the folder holding the local versions");
 
@@ -3269,13 +3388,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(
             tmp.path(),
-            &[("edited-skill/SKILL.md", "remote version\n"), ("other-skill/SKILL.md", "remote\n")],
+            &[
+                ("edited-skill/SKILL.md", "remote version\n"),
+                ("other-skill/SKILL.md", "remote\n"),
+            ],
         );
         let skills = tmp.path().join("skills");
         write_file(&skills.join("edited-skill/SKILL.md"), "local edit\n");
         write_file(&skills.join("other-skill/SKILL.md"), "changed since\n");
 
-        let err = clone_into_unlocked(&skills, remote.to_str().unwrap(), &["edited-skill".to_string()])
+        let err = clone_into_unlocked(
+            &skills,
+            remote.to_str().unwrap(),
+            &["edited-skill".to_string()],
+        )
             .unwrap_err();
 
         let msg = format!("{err:#}");
@@ -3293,14 +3419,25 @@ mod tests {
         let (remote, seed) =
             seeded_remote(tmp.path(), &[("conflict-skill/SKILL.md", "base\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
-        write_file(&seed.join("conflict-skill/SKILL.md"), "edited on the other machine\n");
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
+        write_file(
+            &seed.join("conflict-skill/SKILL.md"),
+            "edited on the other machine\n",
+        );
         git_ok(&seed, &["commit", "-am", "other machine"]);
         git_ok(&seed, &["push", "origin", "main"]);
         write_file(&skills.join("conflict-skill/SKILL.md"), "edited here\n");
         git_ok(&skills, &["commit", "-am", "local"]);
 
-        let outcome = reclone_from_remote_unlocked(&skills, remote.to_str().unwrap(), &["conflict-skill".to_string()]).unwrap();
+        let outcome = reclone_from_remote_unlocked(
+            &skills,
+            remote.to_str().unwrap(),
+            &["conflict-skill".to_string()],
+        )
+        .unwrap();
 
         let copies = outcome.local_copies.expect("the folder holding the local versions");
         assert_eq!(read_normalized(&copies.join("conflict-skill/SKILL.md")), "edited here\n");
@@ -3373,8 +3510,14 @@ mod tests {
         let (remote, seed) =
             seeded_remote(tmp.path(), &[("conflict-skill/SKILL.md", "base\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
-        write_file(&seed.join("conflict-skill/SKILL.md"), "edited on the other machine\n");
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
+        write_file(
+            &seed.join("conflict-skill/SKILL.md"),
+            "edited on the other machine\n",
+        );
         git_ok(&seed, &["commit", "-am", "other machine"]);
         git_ok(&seed, &["push", "origin", "main"]);
         write_file(&skills.join("conflict-skill/SKILL.md"), "edited here\n");
@@ -3398,7 +3541,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         // An unpushed commit and a snapshot tag on it.
         write_file(&skills.join("local-skill/SKILL.md"), "mine\n");
         git_ok(&skills, &["add", "-A"]);
@@ -3423,7 +3569,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         // A local-only pin ref (never pushed by design) on a pushed commit.
         git_ok(&skills, &["update-ref", "refs/skills-manager/pin", "HEAD"]);
 
@@ -3439,7 +3588,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         // A snapshot tag whose push failed, on a commit the remote has.
         git_ok(&skills, &["tag", "sm-v-unpushed"]);
 
@@ -3457,7 +3609,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         git_ok(&skills, &["checkout", "--detach"]);
         write_file(&skills.join("local-skill/SKILL.md"), "mine\n");
         git_ok(&skills, &["add", "-A"]);
@@ -3477,9 +3632,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         let worktree = tmp.path().join("side");
-        git_ok(&skills, &["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+        git_ok(
+            &skills,
+            &["worktree", "add", "--detach", worktree.to_str().unwrap()],
+        );
         write_file(&worktree.join("side-skill/SKILL.md"), "side\n");
         git_ok(&worktree, &["add", "-A"]);
         git_ok(&worktree, &["commit", "-m", "in the worktree"]);
@@ -3495,8 +3656,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
-        write_file(&skills.join(".git/modules/vendored/HEAD"), "0123456789012345678901234567890123456789\n");
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
+        write_file(
+            &skills.join(".git/modules/vendored/HEAD"),
+            "0123456789012345678901234567890123456789\n",
+        );
 
         let reported = reclone_from_remote_unlocked(&skills, remote.to_str().unwrap(), &[]).unwrap().kept_git;
 
@@ -3510,7 +3677,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         let worktrees = skills.join(".git/worktrees");
         std::fs::create_dir(&worktrees).unwrap();
         std::fs::set_permissions(&worktrees, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -3521,7 +3691,10 @@ mod tests {
         let reported = reclone_from_remote_unlocked(&skills, remote.to_str().unwrap(), &[]).unwrap().kept_git;
 
         if let Some(kept) = &reported {
-            let _ = std::fs::set_permissions(kept.join("worktrees"), std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::set_permissions(
+                kept.join("worktrees"),
+                std::fs::Permissions::from_mode(0o755),
+            );
         }
         assert!(reported.is_some(), "an unreadable worktrees/ proves nothing");
     }
@@ -3531,7 +3704,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (remote, _) = seeded_remote(tmp.path(), &[("remote-skill/SKILL.md", "theirs\n")]);
         let skills = tmp.path().join("skills");
-        git_ok(tmp.path(), &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()]);
+        git_ok(
+            tmp.path(),
+            &["clone", remote.to_str().unwrap(), skills.to_str().unwrap()],
+        );
         let head_before = git_ok(&skills, &["rev-parse", "HEAD"]);
         let earlier = occupy_recovery_names(&skills, "skills-git-recovery");
         let bogus = tmp.path().join("does-not-exist.git");

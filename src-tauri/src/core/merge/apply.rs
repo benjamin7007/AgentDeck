@@ -2,18 +2,18 @@
 //! pipeline: preconditions, old-client detection (§6), fast-forward guard,
 //! crash-safe ref choreography and the startup recovery protocol.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use git2::{Oid, Repository, Sort};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::decision::{self, DecisionInput, MergePlan, Side, Touch};
 use super::pending::{
-    self, PendingOutcome, REF_APPLYING, REF_PRE_MERGE, TrailerState, conflict_ref,
+    self, conflict_ref, PendingOutcome, TrailerState, REF_APPLYING, REF_PRE_MERGE,
 };
 use super::protocol::{self, ProtocolFile};
-use super::snapshot::{self, FileEntry, METADATA_DIR, Snapshot, skill_identical};
-use super::treebuild::{TreeEdit, apply_tree_edits};
+use super::snapshot::{self, skill_identical, FileEntry, Snapshot, METADATA_DIR};
+use super::treebuild::{apply_tree_edits, TreeEdit};
 use super::validate::{self, validate_merged_tree};
 use crate::core::skill_store::{PendingConflictRow, SkillStore};
 use crate::core::sync_metadata;
@@ -57,6 +57,7 @@ struct TouchInfo {
 /// the device identity; this function performs P1/P2, fetch, merge and the
 /// atomic apply. Returns the merge summary.
 pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Result<MergeSummary> {
+    crate::core::personal_context::repository::guard_worktree(skills_dir)?;
     git_backup::ensure_no_interrupted_git_operation(skills_dir)?;
 
     // P1: project the DB to metadata files, then commit anything dirty.
@@ -122,17 +123,22 @@ pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Resu
         });
     }
 
+    crate::core::personal_context::repository::inspect_old_writes(skills_dir, &repo, base, theirs)?;
     // §6 mixed-write detection on both sides.
     let old_client_warning = check_old_client_writes(&repo, base, ours, theirs)?;
 
     let base_tree = repo.find_commit(base)?.tree()?;
     let ours_tree = repo.find_commit(ours)?.tree()?;
-    let base_snap = snapshot::read_snapshot(&repo, &base_tree)
-        .context("failed to read base snapshot")?;
-    let ours_snap = snapshot::read_snapshot(&repo, &ours_tree)
-        .context("failed to read local snapshot")?;
-    let theirs_snap = snapshot::read_snapshot(&repo, &theirs_tree)
-        .context("failed to read remote snapshot")?;
+    let base_snap =
+        snapshot::read_snapshot(&repo, &base_tree).context("failed to read base snapshot")?;
+    let ours_snap =
+        snapshot::read_snapshot(&repo, &ours_tree).context("failed to read local snapshot")?;
+    let theirs_snap =
+        snapshot::read_snapshot(&repo, &theirs_tree).context("failed to read remote snapshot")?;
+
+    let profile_resolution = crate::core::personal_context::repository::resolution_for_merge(
+        skills_dir, &repo, ours, theirs,
+    )?;
 
     // §4/§11-4: declared-pending set from trailers.
     let pinned = match pending::effective_pending(
@@ -148,7 +154,8 @@ pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Resu
     // ff guard (§4): fast-forward unless theirs touches a locally-declared
     // pending skill.
     if base == ours {
-        let ff_blocked = pinned.iter().any(|(id, side)| {
+        let ff_blocked = profile_resolution.is_some()
+            || pinned.iter().any(|(id, side)| {
             *side == Side::Ours
                 && match (ours_snap.skills.get(id), theirs_snap.skills.get(id)) {
                     (Some(o), Some(t)) => !skill_identical(o, t),
@@ -183,12 +190,21 @@ pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Resu
         .map(|(p, t)| (p.clone(), (t.time, t.commit.clone())))
         .collect();
     let plan = decision::decide(&DecisionInput {
+        profile_resolution: profile_resolution.as_ref(),
         base: &base_snap,
         ours: &ours_snap,
         theirs: &theirs_snap,
         pinned: &pinned,
         ours_touch: &ours_touch_simple,
         theirs_touch: &theirs_touch_simple,
+    })
+    .map_err(|error| {
+        if error.to_string().contains("PROFILE_SYNC_CONFLICT") {
+            let _ = crate::core::personal_context::repository::record_conflict(
+                skills_dir, &repo, base, ours, theirs,
+            );
+        }
+        error
     })?;
 
     // §5 steps 4–5: build + validate the merged tree. Skill dirs that were
@@ -244,7 +260,22 @@ pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Resu
         plan.kept_local.len(),
         plan.new_conflicts.len()
     );
-    message = protocol::app_commit_message(&message);
+    message = if plan.profile.is_some()
+        || crate::core::personal_context::repository::enabled(
+            ours_snap.protocol.as_ref().map(|(_, p)| p),
+        )
+        || crate::core::personal_context::repository::enabled(
+            theirs_snap.protocol.as_ref().map(|(_, p)| p),
+        ) {
+        format!(
+            "{}\n\nSkills-Manager-Protocol: 3\n{}: {}",
+            message.trim_end(),
+            crate::core::personal_context::repository::REVIEW_TRAILER,
+            crate::core::personal_context::repository::key(plan.profile.as_ref())
+        )
+    } else {
+        protocol::app_commit_message(&message)
+    };
     if let Some((line, _)) = &trailer {
         message.push('\n');
         message.push_str(line);
@@ -264,7 +295,14 @@ pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Resu
     )?;
 
     // §5 steps 7'–11: applying marker, branch CAS, checkout, promote.
-    finish_apply(&repo, &branch, ours, merge_commit, &merged_tree, &attempt_id)?;
+    finish_apply(
+        &repo,
+        &branch,
+        ours,
+        merge_commit,
+        &merged_tree,
+        &attempt_id,
+    )?;
 
     // §4 钉住: the local machine only advances the theirs pointer of
     // still-active pendings; freshly staged conflicts were just promoted to
@@ -274,7 +312,13 @@ pub fn object_merge_pull_unlocked(store: &SkillStore, skills_dir: &Path) -> Resu
     }
 
     let pending_total = rebuild_pending_projection(&repo, store)?;
-    let summary = build_summary(&plan, &theirs_snap, &theirs_touch, pending_total, old_client_warning);
+    let summary = build_summary(
+        &plan,
+        &theirs_snap,
+        &theirs_touch,
+        pending_total,
+        old_client_warning,
+    );
     log::info!(
         "object merge: done ({} updated, {} kept local, {} new conflicts, {} pending)",
         summary.updated.len(),
@@ -522,7 +566,9 @@ fn scan_old_client(repo: &Repository, base: Oid, tip: Oid) -> Result<Vec<Violati
 fn scan_conflict_markers(repo: &Repository, snap: &Snapshot) -> Result<Vec<String>> {
     let mut hits = Vec::new();
     for skill in snap.skills.values() {
-        let Some(content) = skill.content else { continue };
+        let Some(content) = skill.content else {
+            continue;
+        };
         let tree = repo.find_tree(content)?;
         for marker in snapshot::SKILL_DIR_MARKERS {
             if let Some(entry) = tree.get_name(marker) {
@@ -560,7 +606,9 @@ fn touch_info_map(repo: &Repository, tip: Oid, hide: Oid) -> Result<BTreeMap<Str
         let diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
         for delta in diff.deltas() {
             for file in [delta.new_file(), delta.old_file()] {
-                let Some(path) = file.path().and_then(|p| p.to_str()) else { continue };
+                let Some(path) = file.path().and_then(|p| p.to_str()) else {
+                    continue;
+                };
                 out.entry(path.to_string()).or_insert_with(|| TouchInfo {
                     time: commit.time().seconds(),
                     commit: commit.id().to_string(),
@@ -624,7 +672,10 @@ fn plan_to_edits(
             .map(|o| o.meta.path == planned.meta.path && o.content == Some(content))
             .unwrap_or(false);
         if !same_content_in_place {
-            edits.insert(planned.meta.path.clone(), TreeEdit::PutTree { oid: content });
+            edits.insert(
+                planned.meta.path.clone(),
+                TreeEdit::PutTree { oid: content },
+            );
         }
         let bytes = sync_metadata::canonical_json_bytes(&planned.meta)?;
         let blob = repo.blob(&bytes)?;
@@ -632,17 +683,17 @@ fn plan_to_edits(
         if !unchanged {
             edits.insert(
                 skill_meta_path(id),
-                TreeEdit::PutBlob { oid: blob, mode: 0o100644 },
+                TreeEdit::PutBlob {
+                    oid: blob,
+                    mode: 0o100644,
+                },
             );
         }
     }
 
-    diff_file_maps(
-        &mut edits,
-        &ours.scenarios,
-        &plan.scenarios,
-        |id| format!("{METADATA_DIR}/scenarios/{id}.json"),
-    );
+    diff_file_maps(&mut edits, &ours.scenarios, &plan.scenarios, |id| {
+        format!("{METADATA_DIR}/scenarios/{id}.json")
+    });
     diff_file_maps(
         &mut edits,
         &ours.memberships,
@@ -651,18 +702,69 @@ fn plan_to_edits(
     );
     diff_file_maps(&mut edits, &ours.residual, &plan.residual, |p| p.clone());
 
+    for (path, old, new) in [
+        (
+            crate::core::personal_context::repository::PROFILE_PATH,
+            ours.profile.as_ref().map(|o| o.content),
+            plan.profile.as_ref().map(|o| o.content),
+        ),
+        (
+            crate::core::personal_context::repository::META_PATH,
+            ours.profile.as_ref().map(|o| o.metadata),
+            plan.profile.as_ref().map(|o| o.metadata),
+        ),
+    ] {
+        if old != new {
+            edits.insert(
+                path.to_owned(),
+                match new {
+                    Some(e) => TreeEdit::PutBlob {
+                        oid: e.oid,
+                        mode: e.mode,
+                    },
+                    None => TreeEdit::Remove,
+                },
+            );
+        }
+    }
+
     // protocol.json: larger merge_protocol wins; ties resolve to the smaller
     // blob OID so both devices pick the same bytes (§3).
-    let protocol_pick = pick_versioned(
-        ours.protocol.as_ref().map(|(e, p)| (*e, u64::from(p.merge_protocol))),
-        theirs.protocol.as_ref().map(|(e, p)| (*e, u64::from(p.merge_protocol))),
+    let needs_profile =
+        crate::core::personal_context::repository::enabled(ours.protocol.as_ref().map(|(_, p)| p))
+            || crate::core::personal_context::repository::enabled(
+                theirs.protocol.as_ref().map(|(_, p)| p),
     );
+    let protocol_pick = if needs_profile {
+        let value = ProtocolFile {
+            schema_version: 1,
+            merge_protocol: 3,
+            required_features: vec![crate::core::personal_context::repository::FEATURE.into()],
+        };
+        Some(FileEntry {
+            oid: repo.blob(&protocol::protocol_file_bytes(&value)?)?,
+            mode: 0o100644,
+        })
+    } else {
+        pick_versioned(
+            ours.protocol
+                .as_ref()
+                .map(|(e, p)| (*e, u64::from(p.merge_protocol))),
+            theirs
+                .protocol
+                .as_ref()
+                .map(|(e, p)| (*e, u64::from(p.merge_protocol))),
+        )
+    };
     match protocol_pick {
         Some(entry) => {
             if ours.protocol.as_ref().map(|(e, _)| *e) != Some(entry) {
                 edits.insert(
                     protocol::PROTOCOL_FILE_REL.to_string(),
-                    TreeEdit::PutBlob { oid: entry.oid, mode: entry.mode },
+                    TreeEdit::PutBlob {
+                        oid: entry.oid,
+                        mode: entry.mode,
+                    },
                 );
             }
         }
@@ -671,7 +773,10 @@ fn plan_to_edits(
             let blob = repo.blob(&bytes)?;
             edits.insert(
                 protocol::PROTOCOL_FILE_REL.to_string(),
-                TreeEdit::PutBlob { oid: blob, mode: 0o100644 },
+                TreeEdit::PutBlob {
+                    oid: blob,
+                    mode: 0o100644,
+                },
             );
         }
     }
@@ -680,7 +785,10 @@ fn plan_to_edits(
         if ours.schema.map(|(e, _)| e) != Some(entry) {
             edits.insert(
                 format!("{METADATA_DIR}/schema.json"),
-                TreeEdit::PutBlob { oid: entry.oid, mode: entry.mode },
+                TreeEdit::PutBlob {
+                    oid: entry.oid,
+                    mode: entry.mode,
+                },
             );
         }
     }
@@ -705,7 +813,13 @@ fn diff_file_maps<K: Ord>(
     }
     for (key, entry) in planned {
         if ours.get(key) != Some(entry) {
-            edits.insert(to_path(key), TreeEdit::PutBlob { oid: entry.oid, mode: entry.mode });
+            edits.insert(
+                to_path(key),
+                TreeEdit::PutBlob {
+                    oid: entry.oid,
+                    mode: entry.mode,
+                },
+            );
         }
     }
 }
@@ -749,7 +863,9 @@ fn blocking_workdir_paths(
         if delta.status() != git2::Delta::Added {
             continue;
         }
-        let Some(path) = delta.new_file().path() else { continue };
+        let Some(path) = delta.new_file().path() else {
+            continue;
+        };
         if skills_dir.join(path).exists() {
             blockers.push(path.to_string_lossy().to_string());
         }
@@ -844,7 +960,10 @@ pub fn remote_touches_pending(store: &SkillStore, skills_dir: &Path) -> Result<b
         }
     };
     Ok(pending.iter().any(|row| {
-        match (head_snap.skills.get(&row.skill_id), theirs_snap.skills.get(&row.skill_id)) {
+        match (
+            head_snap.skills.get(&row.skill_id),
+            theirs_snap.skills.get(&row.skill_id),
+        ) {
             (Some(o), Some(t)) => !skill_identical(o, t),
             (None, None) => false,
             _ => true,
@@ -918,6 +1037,7 @@ pub fn recover_on_startup(store: &SkillStore, skills_dir: &Path) {
 }
 
 fn recover_locked(store: &SkillStore, skills_dir: &Path) -> Result<()> {
+    crate::core::personal_context::repository::validate_tip(skills_dir)?;
     let repo = Repository::open(skills_dir)?;
     let head = repo
         .head()
@@ -1052,4 +1172,48 @@ fn worktree_matches_tree(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+#[test]
+fn profile_capability_survives_equal_protocol_versions() {
+    use crate::core::personal_context::repository::FEATURE;
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repository::init_bare(tmp.path()).unwrap();
+    let enabled = ProtocolFile {
+        schema_version: 1,
+        merge_protocol: 3,
+        required_features: vec![FEATURE.into()],
+    };
+    let no_feature = ProtocolFile {
+        schema_version: 1,
+        merge_protocol: 3,
+        required_features: Vec::new(),
+    };
+    // Force the old arbitrary OID tie-break to prefer the feature-less marker.
+    let high = FileEntry {
+        oid: Oid::from_str("ffffffffffffffffffffffffffffffffffffffff").unwrap(),
+        mode: 0o100644,
+    };
+    let low = FileEntry {
+        oid: repo
+            .blob(&protocol::protocol_file_bytes(&no_feature).unwrap())
+            .unwrap(),
+        mode: 0o100644,
+    };
+    let ours = Snapshot {
+        protocol: Some((high, enabled)),
+        ..Default::default()
+    };
+    let theirs = Snapshot {
+        protocol: Some((low, no_feature)),
+        ..Default::default()
+    };
+    let edits = plan_to_edits(&repo, &ours, &theirs, &MergePlan::default()).unwrap();
+    let Some(TreeEdit::PutBlob { oid, .. }) = edits.get(protocol::PROTOCOL_FILE_REL) else {
+        panic!("canonical capability marker required")
+    };
+    let marker: ProtocolFile =
+        serde_json::from_slice(repo.find_blob(*oid).unwrap().content()).unwrap();
+    assert!(marker.required_features.iter().any(|v| v == FEATURE));
 }

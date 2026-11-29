@@ -154,7 +154,7 @@ pub fn sanitize_skill_name(name: &str) -> Option<String> {
     // Trim whitespace and trailing dots (Windows ignores trailing dots/spaces
     // in directory names, which would cause silent mismatches).
     let trimmed = clean.trim().trim_end_matches('.');
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("personal-context") {
         None
     } else {
         let reserved = trimmed

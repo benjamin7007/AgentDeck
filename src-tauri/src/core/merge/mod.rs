@@ -16,7 +16,7 @@ pub mod treebuild;
 pub mod validate;
 
 pub use apply::{
-    MergeSummary, object_merge_pull_unlocked, recover_on_startup, remote_touches_pending,
+    object_merge_pull_unlocked, recover_on_startup, remote_touches_pending, MergeSummary,
 };
 
 /// Settings key of the engine switch (§9). Since 3d-β the object merge is
@@ -42,6 +42,12 @@ pub fn gated_pull_unlocked(
     store: &crate::core::skill_store::SkillStore,
     skills_dir: &std::path::Path,
 ) -> anyhow::Result<MergeSummary> {
+    crate::core::personal_context::repository::guard_worktree(skills_dir)?;
+    if !object_merge_enabled(store)
+        && crate::core::personal_context::repository::enabled_repo(skills_dir)?
+    {
+        anyhow::bail!("PROFILE_PROTOCOL: Personal context requires object merge; disable the legacy system merge setting");
+    }
     if object_merge_enabled(store) {
         object_merge_pull_unlocked(store, skills_dir)
     } else {

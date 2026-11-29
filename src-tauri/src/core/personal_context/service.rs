@@ -69,6 +69,8 @@ pub struct Proposal {
     pub source_content: String,
     pub proposed_content: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub repository_data: Option<super::repository_service::RepositoryProposalData>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -77,6 +79,7 @@ pub struct Snapshot {
     pub targets: Vec<TargetInfo>,
     pub proposals: Vec<Proposal>,
     pub warnings: Vec<String>,
+    pub repository: super::repository_service::RepositoryInfo,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TargetEdit {
@@ -129,6 +132,15 @@ pub struct HistoryEntry {
     pub source: String,
     pub created_at: i64,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TargetBackup {
+    pub id: String,
+    pub target_id: String,
+    pub path: String,
+    pub before_text: String,
+    pub after_text: String,
+    pub status: String,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct TargetState {
     last_revision: String,
@@ -155,6 +167,13 @@ pub struct ProfileService {
     definitions: BTreeMap<String, TargetDefinition>,
     pub(crate) store: Store,
     _lock: File,
+}
+impl Drop for ProfileService {
+    fn drop(&mut self) {
+        // Release explicitly, as RepoLock does: concurrently spawned Git
+        // children can briefly inherit the descriptor before exec closes it.
+        let _ = fs2::FileExt::unlock(&self._lock);
+    }
 }
 impl ProfileService {
     pub fn new(base: PathBuf, targets: Vec<TargetDefinition>) -> Result<Self> {
@@ -286,6 +305,7 @@ impl ProfileService {
                             .clone()
                             .unwrap_or_else(|| active.text.clone()),
                         error: target.error.clone(),
+                        repository_data: None,
                     };
                     self.store
                         .record("proposals", &proposal.id, &proposal, "pending")?;
@@ -293,6 +313,12 @@ impl ProfileService {
             }
             targets.push(target);
         }
+        let repository = self.repository_info().unwrap_or_else(|error| {
+            super::repository_service::RepositoryInfo {
+                error: Some(error.to_string()),
+                ..Default::default()
+            }
+        });
         let proposals: Vec<Proposal> = self.store.pending("proposals")?;
         let proposals = proposals
             .into_iter()
@@ -309,7 +335,19 @@ impl ProfileService {
             content: active.text,
             targets,
             proposals,
-            warnings: Vec::new(),
+            warnings: {
+                let count: i64 = self.store.conn.query_row(
+                    "SELECT count(*) FROM operations WHERE status='needs_review'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if count > 0 {
+                    vec![format!("PROFILE_RECOVERY_REQUIRED: {count} interrupted operations have newer file changes; inspect the files and local backups before continuing")]
+                } else {
+                    Vec::new()
+                }
+            },
+            repository,
         })
     }
     pub fn save(&mut self, expected: &str, content: &str, action: &str) -> Result<()> {
@@ -422,6 +460,17 @@ impl ProfileService {
         self.store.target(&proposal.source_id, &state)?;
         self.store.status("proposals", id, action)?;
         Ok(())
+    }
+    pub fn review_any(&mut self, id: &str, action: &str, content: Option<&str>) -> Result<()> {
+        let proposal: Proposal = self
+            .store
+            .get("proposals", id)?
+            .context("PROFILE_PROPOSAL: unavailable proposal")?;
+        if proposal.kind == "target" {
+            self.review(id, action, content)
+        } else {
+            self.review_repository(id, action, content)
+        }
     }
     pub fn preview(&mut self, edits: Vec<TargetEdit>) -> Result<Preview> {
         let active = self.active()?;
@@ -548,6 +597,62 @@ impl ProfileService {
             });
         }
         Ok(results)
+    }
+    pub fn target_backups(&self) -> Result<Vec<TargetBackup>> {
+        let mut stmt = self
+            .store
+            .conn
+            .prepare("SELECT payload,status FROM operations ORDER BY rowid DESC LIMIT 200")?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut result = Vec::new();
+        for (raw, status) in rows {
+            let op: Operation = serde_json::from_str(&raw)?;
+            if op.kind == "target" {
+                result.push(TargetBackup {
+                    id: op.id,
+                    target_id: op.target_id,
+                    path: op.source,
+                    before_text: op.before,
+                    after_text: op.after,
+                    status,
+                });
+            }
+        }
+        Ok(result)
+    }
+    pub fn preview_target_restore(&mut self, id: &str) -> Result<Preview> {
+        let op: Operation = self
+            .store
+            .get("operations", id)?
+            .context("PROFILE_BACKUP: target backup unavailable")?;
+        if op.kind != "target" {
+            bail!("PROFILE_BACKUP: not a target backup");
+        }
+        let target = self.target(&op.target_id)?;
+        if target.revision == "unavailable" {
+            bail!("PROFILE_UNSAFE_PATH: target cannot be read");
+        }
+        let preview = Preview {
+            id: uuid::Uuid::new_v4().to_string(),
+            active_revision: self.active()?.revision,
+            items: vec![PreviewItem {
+                id: target.id,
+                agents: target.agents,
+                path: target.path,
+                revision: target.revision,
+                before_text: target.content,
+                after_text: op.before.clone(),
+                shared_content: managed_body(&op.before)?.unwrap_or_default(),
+                error: None,
+            }],
+        };
+        self.store.conn.execute(
+            "INSERT INTO previews(id,payload) VALUES(?1,?2)",
+            params![preview.id, serde_json::to_string(&preview)?],
+        )?;
+        Ok(preview)
     }
     pub fn history(&self) -> Result<Vec<HistoryEntry>> {
         let mut stmt=self.store.conn.prepare("SELECT id,action,before_text,after_text,source,created_at FROM history ORDER BY id DESC LIMIT 100")?;

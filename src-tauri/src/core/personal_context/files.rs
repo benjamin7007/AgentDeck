@@ -58,6 +58,20 @@ fn same(left: &Metadata, right: &Metadata) -> bool {
 fn decode(file: File) -> Result<TextFile> {
     let metadata = file.metadata()?;
     regular(&metadata)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if info.nNumberOfLinks != 1 {
+            bail!("PROFILE_UNSAFE_PATH: hard linked files are not writable targets");
+        }
+    }
     let mut bytes = Vec::new();
     file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
     let text = String::from_utf8(bytes).context("PROFILE_INVALID: expected UTF-8 text")?;
@@ -211,7 +225,8 @@ pub fn replace(path: &Path, expected: &str, content: &str) -> Result<()> {
 }
 
 #[cfg(not(unix))]
-fn checked(path: &Path, create: bool) -> Result<()> {
+fn checked(path: &Path, create: bool) -> Result<Vec<File>> {
+    let mut held = Vec::new();
     if !path.is_absolute() {
         bail!("PROFILE_UNSAFE_PATH: expected absolute path");
     }
@@ -224,6 +239,23 @@ fn checked(path: &Path, create: bool) -> Result<()> {
         if create && !current.exists() {
             std::fs::create_dir(&current)?;
         }
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            };
+            // Deny delete sharing on every ancestor until the operation ends.
+            // Holding these handles prevents a directory/junction swap between checks and rename.
+            File::options()
+                .access_mode(0)
+                .share_mode(3)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&current)?
+        };
+        #[cfg(windows)]
+        let meta = handle.metadata()?;
+        #[cfg(not(windows))]
         let meta = std::fs::symlink_metadata(&current)?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
             bail!("PROFILE_UNSAFE_PATH");
@@ -235,24 +267,41 @@ fn checked(path: &Path, create: bool) -> Result<()> {
                 bail!("PROFILE_UNSAFE_PATH");
             }
         }
+        #[cfg(windows)]
+        held.push(handle);
     }
-    Ok(())
+    Ok(held)
 }
 #[cfg(not(unix))]
 pub fn read(path: &Path) -> Result<TextFile> {
-    if let Err(error) = checked(path, false) {
-        if error
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        {
-            return Ok(TextFile::missing());
+    let _parents = match checked(path, false) {
+        Ok(parents) => parents,
+        Err(error) => {
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Ok(TextFile::missing());
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     match std::fs::symlink_metadata(path) {
         Ok(meta) => {
             regular(&meta)?;
-            let result = decode(File::open(path)?)?;
+            #[cfg(windows)]
+            let opened = {
+                use std::os::windows::fs::OpenOptionsExt;
+                use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+                File::options()
+                    .read(true)
+                    .share_mode(3)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)?
+            };
+            #[cfg(not(windows))]
+            let opened = File::open(path)?;
+            let result = decode(opened)?;
             if !same(&meta, result.metadata.as_ref().unwrap()) {
                 bail!("PROFILE_CONFLICT");
             }
@@ -269,7 +318,7 @@ pub fn replace(path: &Path, expected: &str, content: &str) -> Result<()> {
     if original.revision != expected {
         bail!("PROFILE_CONFLICT");
     }
-    checked(path, true)?;
+    let _parents = checked(path, true)?;
     if original.metadata.is_some() {
         File::options().write(true).open(path)?;
     }
@@ -280,7 +329,7 @@ pub fn replace(path: &Path, expected: &str, content: &str) -> Result<()> {
         temp.as_file().set_permissions(meta.permissions())?;
     }
     temp.as_file().sync_all()?;
-    checked(path, false)?;
+    let _rechecked = checked(path, false)?;
     let current = read(path)?;
     if current.revision != expected
         || match (&original.metadata, &current.metadata) {

@@ -7,11 +7,11 @@
 //! access — so both devices merging the same pair of commits compute the
 //! same plan (§10 convergence).
 
-use anyhow::{Result, bail};
+use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::snapshot::{FileEntry, SkillObj, Snapshot, attrs_eq, skill_identical};
-use crate::core::sync_metadata::{SkillMetaFile, path_key};
+use super::snapshot::{attrs_eq, skill_identical, FileEntry, SkillObj, Snapshot};
+use crate::core::sync_metadata::{path_key, SkillMetaFile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -24,6 +24,8 @@ pub enum Side {
 pub type Touch = (i64, String);
 
 pub struct DecisionInput<'a> {
+    pub profile_resolution:
+        Option<&'a Option<crate::core::personal_context::repository::ProfileObject>>,
     pub base: &'a Snapshot,
     pub ours: &'a Snapshot,
     pub theirs: &'a Snapshot,
@@ -56,6 +58,7 @@ pub struct NewConflict {
 
 #[derive(Debug, Default)]
 pub struct MergePlan {
+    pub profile: Option<crate::core::personal_context::repository::ProfileObject>,
     pub skills: BTreeMap<String, PlannedSkill>,
     pub new_conflicts: Vec<NewConflict>,
     /// Previously declared pendings still active after this merge (their
@@ -72,6 +75,14 @@ pub struct MergePlan {
 
 pub fn decide(input: &DecisionInput) -> Result<MergePlan> {
     let mut plan = MergePlan::default();
+    plan.profile = match input.profile_resolution {
+        Some(value) => value.clone(),
+        None => crate::core::personal_context::repository::choose(
+            input.base.profile.as_ref(),
+            input.ours.profile.as_ref(),
+            input.theirs.profile.as_ref(),
+        )?,
+    };
 
     // ── skills: pinned pendings first (§4 钉住) ──
     let mut pinned_ids: BTreeSet<&String> = BTreeSet::new();
@@ -243,7 +254,10 @@ fn planned(obj: &SkillObj, from_theirs: bool) -> PlannedSkill {
 }
 
 enum ComponentOutcome {
-    Merged { skill: PlannedSkill, from_theirs: bool },
+    Merged {
+        skill: PlannedSkill,
+        from_theirs: bool,
+    },
     Conflict,
 }
 
@@ -497,7 +511,10 @@ mod tests {
 
     fn skill(id: &str, path: &str, content: u8, enabled: bool, tags: &[&str]) -> SkillObj {
         SkillObj {
-            meta_entry: FileEntry { oid: oid(0), mode: 0o100644 },
+            meta_entry: FileEntry {
+                oid: oid(0),
+                mode: 0o100644,
+            },
             meta: SkillMetaFile {
                 schema_version: 1,
                 skill_id: id.to_string(),
@@ -528,6 +545,7 @@ mod tests {
         let pinned = BTreeMap::new();
         let empty = BTreeMap::new();
         decide(&DecisionInput {
+            profile_resolution: None,
             base,
             ours,
             theirs,
@@ -659,6 +677,7 @@ mod tests {
         pinned.insert("s".to_string(), Side::Theirs);
         let empty = BTreeMap::new();
         let plan = decide(&DecisionInput {
+            profile_resolution: None,
             base: &base,
             ours: &ours,
             theirs: &theirs,
@@ -676,7 +695,10 @@ mod tests {
 
     #[test]
     fn whole_file_double_edit_newest_wins() {
-        let entry = |n: u8| FileEntry { oid: oid(n), mode: 0o100644 };
+        let entry = |n: u8| FileEntry {
+            oid: oid(n),
+            mode: 0o100644,
+        };
         let mut base = Snapshot::default();
         let mut ours = Snapshot::default();
         let mut theirs = Snapshot::default();
@@ -692,6 +714,7 @@ mod tests {
 
         let pinned = BTreeMap::new();
         let plan = decide(&DecisionInput {
+            profile_resolution: None,
             base: &base,
             ours: &ours,
             theirs: &theirs,
@@ -705,6 +728,7 @@ mod tests {
         // Flip the clock: ours newer → ours wins.
         ours_touch.insert(path.clone(), (300, "aaa".to_string()));
         let plan = decide(&DecisionInput {
+            profile_resolution: None,
             base: &base,
             ours: &ours,
             theirs: &theirs,
@@ -718,7 +742,10 @@ mod tests {
 
     #[test]
     fn membership_orphans_are_dropped() {
-        let entry = FileEntry { oid: oid(9), mode: 0o100644 };
+        let entry = FileEntry {
+            oid: oid(9),
+            mode: 0o100644,
+        };
         let mut theirs = Snapshot::default();
         theirs
             .memberships
@@ -774,6 +801,7 @@ mod tests {
         pinned.insert("pending-skill".to_string(), Side::Theirs);
         let empty = BTreeMap::new();
         let plan = decide(&DecisionInput {
+            profile_resolution: None,
             base: &base,
             ours: &ours,
             theirs: &theirs,
@@ -796,6 +824,7 @@ mod tests {
         pinned.insert("p2".to_string(), Side::Theirs);
         let empty = BTreeMap::new();
         let err = decide(&DecisionInput {
+            profile_resolution: None,
             base: &base,
             ours: &ours,
             theirs: &theirs,

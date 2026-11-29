@@ -32,6 +32,8 @@ pub const CONFLICTS_TRAILER_CAP: usize = 20;
 pub struct ProtocolFile {
     pub schema_version: u32,
     pub merge_protocol: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_features: Vec<String>,
 }
 
 impl Default for ProtocolFile {
@@ -39,6 +41,7 @@ impl Default for ProtocolFile {
         Self {
             schema_version: PROTOCOL_SCHEMA_VERSION,
             merge_protocol: MERGE_PROTOCOL_VERSION,
+            required_features: Vec::new(),
         }
     }
 }
@@ -55,14 +58,71 @@ pub fn protocol_file_bytes(file: &ProtocolFile) -> Result<Vec<u8>> {
 /// current protocol version (sticky: never lowers an existing version).
 /// Called before every app commit so a restore of a pre-protocol snapshot
 /// self-heals.
+pub fn validate_supported(value: &ProtocolFile) -> Result<()> {
+    if value.schema_version != 1
+        || value.merge_protocol > 3
+        || value.merge_protocol < 2
+        || value
+            .required_features
+            .iter()
+            .any(|v| v != crate::core::personal_context::repository::FEATURE)
+        || (!value.required_features.is_empty() && value.merge_protocol != 3)
+    {
+        anyhow::bail!("PROFILE_PROTOCOL: unsupported repository protocol; upgrade before syncing");
+    }
+    Ok(())
+}
+
+pub fn enable_personal_context(skills_dir: &Path) -> Result<()> {
+    let value = ProtocolFile {
+        schema_version: 1,
+        merge_protocol: 3,
+        required_features: vec![crate::core::personal_context::repository::FEATURE.into()],
+    };
+    let path = dunce::canonicalize(skills_dir)?.join(PROTOCOL_FILE_REL);
+    let previous = crate::core::personal_context::files::read(&path)?;
+    if previous.metadata.is_some() {
+        validate_supported(&serde_json::from_str(&previous.text)?)?;
+    }
+    crate::core::personal_context::files::replace(
+        &path,
+        &previous.revision,
+        &String::from_utf8(protocol_file_bytes(&value)?)?,
+    )
+}
+
 pub fn ensure_protocol_file(skills_dir: &Path) -> Result<()> {
     let path = skills_dir.join(PROTOCOL_FILE_REL);
-    if let Ok(raw) = std::fs::read_to_string(&path) {
-        if let Ok(existing) = serde_json::from_str::<ProtocolFile>(&raw) {
-            if existing.merge_protocol >= MERGE_PROTOCOL_VERSION {
-                return Ok(());
+    let mut sticky_profile = false;
+    if let Ok(repo) = git2::Repository::open(skills_dir) {
+        if let Ok(tree) = repo.head().and_then(|h| h.peel_to_tree()) {
+            if let Some(value) =
+                crate::core::personal_context::repository::tree_protocol(&repo, &tree)?
+            {
+                sticky_profile = crate::core::personal_context::repository::enabled(Some(&value));
             }
         }
+    }
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(existing) = serde_json::from_str::<ProtocolFile>(&raw) {
+            validate_supported(&existing)?;
+            if sticky_profile
+                && !crate::core::personal_context::repository::enabled(Some(&existing))
+            {
+                return enable_personal_context(skills_dir);
+            }
+                return Ok(());
+            }
+        if sticky_profile
+            || skills_dir
+                .join(crate::core::personal_context::repository::META_PATH)
+                .exists()
+        {
+            anyhow::bail!("PROFILE_PROTOCOL: corrupt profile protocol; repair before syncing");
+        }
+        }
+    if sticky_profile {
+        return enable_personal_context(skills_dir);
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -86,9 +146,10 @@ pub fn app_commit_message(message: &str) -> String {
 
 /// Whether a commit message carries the protocol trailer.
 pub fn has_protocol_trailer(message: &str) -> bool {
-    message
-        .lines()
-        .any(|line| line.trim_start().starts_with(&format!("{TRAILER_PROTOCOL}:")))
+    message.lines().any(|line| {
+        line.trim_start()
+            .starts_with(&format!("{TRAILER_PROTOCOL}:"))
+    })
 }
 
 /// Parse the comma-separated skill ids of a `key: id1, id2` trailer line.
@@ -150,7 +211,7 @@ mod tests {
             r#"{"schema_version":1,"merge_protocol":99}"#,
         )
         .unwrap();
-        ensure_protocol_file(tmp.path()).unwrap();
+        assert!(ensure_protocol_file(tmp.path()).is_err());
         let raw = std::fs::read_to_string(tmp.path().join(PROTOCOL_FILE_REL)).unwrap();
         let parsed: ProtocolFile = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed.merge_protocol, 99);

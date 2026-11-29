@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Layers,
   Bookmark,
+  UserRound,
   Globe,
   Download,
   CloudUpload,
@@ -171,6 +172,7 @@ export function Sidebar() {
     { name: t("sidebar.mySkills"), path: "/my-skills", icon: Layers },
     { name: t("sidebar.prompts"), path: "/prompts", icon: Bookmark },
     { name: t("sidebar.installSkills"), path: "/install", icon: Download },
+    { name: t("sidebar.personalContext"), path: "/personal-context", icon: UserRound },
     { name: t("sidebar.backup"), path: "/backup", icon: CloudUpload },
   ];
 

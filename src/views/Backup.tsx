@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -861,6 +862,7 @@ export function Backup() {
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {backupErrorRaw.includes("PROFILE_") && <Link to="/personal-context" className="inline-flex items-center rounded-lg border border-border px-3 py-2 text-[13px] text-accent">{t("personalContext.profileBlocked")}</Link>}
                 {authErrorNeedsReconnect && (
                   <button
                     type="button"

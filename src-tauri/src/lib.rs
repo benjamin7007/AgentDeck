@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
 
+mod agent_config;
 pub mod commands;
 pub mod core;
-mod agent_config;
 mod prompt_desktop;
 mod prompt_vault;
 
@@ -207,8 +207,16 @@ fn collect_tray_menu_data(store: &core::skill_store::SkillStore) -> TrayMenuData
 }
 
 fn format_status_line(data: &TrayMenuData) -> String {
-    let skill_label = if data.total_skills == 1 { "skill" } else { "skills" };
-    let agent_label = if data.coding_agent_count == 1 { "agent" } else { "agents" };
+    let skill_label = if data.total_skills == 1 {
+        "skill"
+    } else {
+        "skills"
+    };
+    let agent_label = if data.coding_agent_count == 1 {
+        "agent"
+    } else {
+        "agents"
+    };
     format!(
         "{} {} · {} {} connected",
         data.total_skills, skill_label, data.coding_agent_count, agent_label
@@ -242,7 +250,11 @@ fn preset_menu_item_id(preset: &TrayPresetEntry) -> (String, &'static str) {
 }
 
 fn preset_menu_label(preset: &TrayPresetEntry) -> String {
-    let unit = if preset.skill_count == 1 { "skill" } else { "skills" };
+    let unit = if preset.skill_count == 1 {
+        "skill"
+    } else {
+        "skills"
+    };
     match preset.status() {
         TrayPresetStatus::Active => format!("✓ {} ({} {unit})", preset.name, preset.skill_count),
         TrayPresetStatus::Partial => format!(
@@ -570,7 +582,9 @@ fn check_updates_from_tray<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 {
                     Ok(lock) => lock,
                     Err(err) => {
-                        log::warn!("Tray update check: failed to acquire repo lock for {skill_id}: {err}");
+                        log::warn!(
+                            "Tray update check: failed to acquire repo lock for {skill_id}: {err}"
+                        );
                         continue;
                     }
                 };
@@ -772,10 +786,7 @@ pub fn restart_app(app: &tauri::AppHandle) {
 fn teardown_before_exit(app: &tauri::AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
     let _ = app.save_window_state(
-        StateFlags::SIZE
-            | StateFlags::POSITION
-            | StateFlags::MAXIMIZED
-            | StateFlags::FULLSCREEN,
+        StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
     );
     if let Some(w) = app.get_webview_window("main") {
         if let Err(err) = w.destroy() {
@@ -1002,6 +1013,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::personal_context::personal_context_snapshot,
+            commands::personal_context::personal_context_save,
+            commands::personal_context::personal_context_review,
+            commands::personal_context::personal_context_preview,
+            commands::personal_context::personal_context_apply,
+            commands::personal_context::personal_context_history,
+            commands::personal_context::personal_context_restore,
             agent_config::get_agent_config,
             agent_config::read_agent_rule,
             agent_config::save_agent_rule,

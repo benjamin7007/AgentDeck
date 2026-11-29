@@ -922,7 +922,22 @@ fn file_name(path: &Path) -> String {
         .into_owned()
 }
 
-fn native_root(adapter: &ToolAdapter, home: &Path) -> PathBuf {
+pub(crate) fn gemini_context_names(root: &Path) -> Vec<String> {
+    let names = load_config(root, Path::new("settings.json"))
+        .ok()
+        .and_then(|config| config.pointer("/context/fileName").cloned());
+    match names {
+        Some(Value::String(name)) => vec![name],
+        Some(Value::Array(names)) => names
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .take(16)
+            .collect(),
+        _ => vec!["GEMINI.md".into()],
+    }
+}
+
+pub(crate) fn native_root(adapter: &ToolAdapter, home: &Path) -> PathBuf {
     let override_name = match adapter.key.as_str() {
         "codex" => Some("CODEX_HOME"),
         "claude_code" => Some("CLAUDE_CONFIG_DIR"),

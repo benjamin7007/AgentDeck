@@ -59,13 +59,13 @@ export function DetailSheet({
 
   if (!open) return null;
 
-  // Reserve space for the macOS drag bar. The header stays put because the
-  // sheet is a flex column with the columns scrolling inside it: no sticky,
+  // The header stays put because the sheet is a flex column with the
+  // columns scrolling inside it: no sticky,
   // transform or backdrop-filter here (Monterey WKWebView blanks on those).
   return createPortal(
     <div
       ref={sheetRef}
-      className={cn("fixed right-0 bottom-0 left-[220px] z-40 isolate", IS_MACOS ? "top-[28px]" : "top-0")}
+      className="fixed inset-y-0 right-0 left-[220px] z-40 isolate"
     >
       <div
         className={

@@ -5,14 +5,10 @@ import { StatusBanner } from "./StatusBanner";
 import { CommandPalette } from "./CommandPalette";
 import { useApp } from "../context/AppContext";
 import { useTranslation } from "react-i18next";
-import { useDragWindow } from "../hooks/useDragWindow";
-import { IS_MACOS } from "../lib/platform";
-import { cn } from "../utils";
 
 export function Layout() {
   const { t } = useTranslation();
   const { appError, refreshAppData } = useApp();
-  const onDrag = useDragWindow();
   const navigate = useNavigate();
 
   // Cmd+, to open Settings
@@ -37,18 +33,9 @@ export function Layout() {
 
   return (
     <div className="relative flex h-full w-full overflow-hidden bg-background text-primary">
-      {/* Reserve the drag region for macOS overlay window controls. */}
-      {IS_MACOS && (
-        <div
-          onMouseDown={onDrag}
-          className="absolute inset-x-0 top-0 z-50 h-[28px] border-b border-border-subtle bg-bg-secondary"
-        />
-      )}
       <Sidebar />
       <div className="relative flex min-w-[600px] flex-1 flex-col overflow-hidden">
-        <div
-          className={cn("flex-1 overflow-y-auto px-5 pb-5 scrollbar-hide", IS_MACOS ? "pt-[calc(28px+20px)]" : "pt-5")}
-        >
+        <div className="flex-1 overflow-y-auto p-5 scrollbar-hide">
           <div className="mx-auto flex min-h-full max-w-[1200px] flex-col gap-4">
             {appError ? (
               <StatusBanner

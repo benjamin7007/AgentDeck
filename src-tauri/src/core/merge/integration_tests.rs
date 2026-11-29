@@ -1200,22 +1200,25 @@ fn profile_conflict_pauses_shared_merge_then_review_keeps_skill_changes() {
     assert!(b.pull_err().to_string().contains("PROFILE_SYNC_CONFLICT"));
     assert_eq!(git(&b.skills, &["rev-parse", "HEAD"]), old_head);
     assert_eq!(b.skill_md("one"), "base skill");
-    let revision = {
+    {
         let mut service = ProfileService::new(b.base.canonicalize().unwrap(), Vec::new()).unwrap();
-        let revision = service.snapshot().unwrap().revision;
-        service
-            .save(&revision, "A and B reviewed", "merge")
+        let snapshot = service.snapshot().unwrap();
+        let proposal = snapshot
+            .proposals
+            .iter()
+            .find(|p| p.kind == "repository_conflict")
             .unwrap();
-        service.snapshot().unwrap().revision
-    };
-    let repo = git2::Repository::open(&b.skills).unwrap();
-    repository::approve_merge(
-        &b.skills,
-        &old_head,
-        &repository::remote_head(&repo),
-        &revision,
-    )
-    .unwrap();
+        service
+            .review_repository(&proposal.id, "accept", Some("A and B reviewed"))
+            .unwrap();
+        assert!(!repository::permit(&b.skills)
+            .unwrap()
+            .is_some_and(|p| p.purpose == "merge"));
+        let publication = service.merge_publication_preview().unwrap();
+        assert_eq!(publication.after_text, "A and B reviewed");
+        service.approve_publication(&publication.id).unwrap();
+        assert!(service.snapshot().unwrap().repository.can_resume);
+    }
     b.pull();
     assert_eq!(b.skill_md("one"), "skill changed on A");
     assert_eq!(

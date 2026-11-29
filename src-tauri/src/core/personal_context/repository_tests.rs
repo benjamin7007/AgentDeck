@@ -347,3 +347,211 @@ fn publication_requires_review_of_a_new_repository_version_first() {
     service.review_repository(&p.id, "ignore", None).unwrap();
     assert!(service.publication_preview().is_ok());
 }
+
+#[test]
+fn review_pre_activation_profile_file_cannot_enter_backup_or_push() {
+    let (_tmp, _base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    fs::create_dir(dir.join("personal-context")).unwrap();
+    fs::write(dir.join(PROFILE_PATH), "private unreviewed").unwrap();
+    assert!(git_backup::commit_all_unlocked(&dir, "ordinary backup").is_err());
+    commit(&dir, "manually committed without review");
+    assert!(guard_push(&dir).is_err());
+}
+#[test]
+fn review_publication_is_bound_to_remote_destination_before_commit_and_push() {
+    let (_tmp, base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    git_backup::configure_device_identity(&dir, "test").unwrap();
+    let mut s = ProfileService::new(base.clone(), vec![]).unwrap();
+    s.save("missing", "private main", "edit").unwrap();
+    let p = s.publication_preview().unwrap();
+    let other = base.join("other.git");
+    Repository::init_bare(&other).unwrap();
+    git(
+        &dir,
+        &["remote", "set-url", "origin", other.to_str().unwrap()],
+    );
+    assert!(s.approve_publication(&p.id).is_err());
+    assert!(!dir.join(PROFILE_PATH).exists());
+    let p = s.publication_preview().unwrap();
+    s.approve_publication(&p.id).unwrap();
+    git(
+        &dir,
+        &[
+            "config",
+            "remote.origin.pushurl",
+            base.join("remote.git").to_str().unwrap(),
+        ],
+    );
+    assert!(guard_push(&dir).is_err());
+}
+#[test]
+fn review_clean_autocrlf_checkout_keeps_profile_valid() {
+    let (_tmp, base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    git_backup::configure_device_identity(&dir, "test").unwrap();
+    let mut s = ProfileService::new(base, vec![]).unwrap();
+    s.save("missing", "first\nsecond\n", "edit").unwrap();
+    let p = s.publication_preview().unwrap();
+    s.approve_publication(&p.id).unwrap();
+    git(&dir, &["config", "core.autocrlf", "true"]);
+    fs::remove_file(dir.join(PROFILE_PATH)).unwrap();
+    git(&dir, &["checkout", "HEAD", "--", PROFILE_PATH]);
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    guard_worktree(&dir).unwrap();
+    assert!(!s.snapshot().unwrap().repository.worktree_changed);
+}
+#[test]
+fn review_reclone_preserves_uncommitted_profile_when_remote_has_no_profile() {
+    let (_tmp, base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    git(&dir, &["push", "-u", "origin", "main"]);
+    git_backup::configure_device_identity(&dir, "test").unwrap();
+    let mut s = ProfileService::new(base.clone(), vec![]).unwrap();
+    s.save("missing", "published", "edit").unwrap();
+    let p = s.publication_preview().unwrap();
+    s.approve_publication(&p.id).unwrap();
+    drop(s);
+    fs::write(dir.join(PROFILE_PATH), "only remaining private edit").unwrap();
+    let result = git_backup::reclone_from_remote_unlocked(
+        &dir,
+        base.join("remote.git").to_str().unwrap(),
+        &[],
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        fs::read_to_string(dir.join(PROFILE_PATH)).unwrap(),
+        "only remaining private edit"
+    );
+    assert!(dir.join(".git").exists());
+}
+#[test]
+fn review_system_merge_refuses_new_remote_capabilities_before_mutation() {
+    let (_tmp, base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    let old = git(&dir, &["rev-parse", "HEAD"]);
+    seed(&dir, "incoming profile");
+    commit(&dir, "remote v3");
+    let new = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &new]);
+    git(&dir, &["reset", "--hard", &old]);
+    assert!(git_backup::merge_branch_system(&dir, "main").is_err());
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]), old);
+    assert!(!base.join("personal-context/ACTIVE.md").exists());
+}
+fn diverged_review_fixture() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    String,
+    String,
+) {
+    let (tmp, base, dir) = init();
+    seed(&dir, "base");
+    commit(&dir, "base");
+    let original = git(&dir, &["rev-parse", "HEAD"]);
+    seed(&dir, "theirs");
+    commit(&dir, "theirs");
+    let theirs = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["reset", "--hard", &original]);
+    seed(&dir, "ours");
+    commit(&dir, "ours");
+    let ours = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &theirs]);
+    (tmp, base, dir, ours, theirs)
+}
+#[test]
+fn review_conflict_is_visible_even_if_active_matches_incoming_and_after_ignore() {
+    let (_tmp, base, _dir, _ours, _theirs) = diverged_review_fixture();
+    let mut s = ProfileService::new(base, vec![]).unwrap();
+    s.save("missing", "theirs", "edit").unwrap();
+    let snap = s.snapshot().unwrap();
+    assert!(snap.repository.conflict);
+    assert_eq!(snap.proposals.len(), 1);
+    let p = &snap.proposals[0];
+    assert_eq!(p.base_content, "base");
+    s.review_repository(&p.id, "ignore", None).unwrap();
+    assert!(!s.snapshot().unwrap().proposals.is_empty());
+}
+#[test]
+fn review_adopting_incoming_never_grants_permission_to_publish_private_master() {
+    let (_tmp, base, dir) = init();
+    seed(&dir, "base");
+    commit(&dir, "base");
+    let old = git(&dir, &["rev-parse", "HEAD"]);
+    seed(&dir, "incoming");
+    commit(&dir, "incoming");
+    let incoming = git(&dir, &["rev-parse", "HEAD"]);
+    git(&dir, &["reset", "--hard", &old]);
+    git(&dir, &["update-ref", "refs/remotes/origin/main", &incoming]);
+    let mut s = ProfileService::new(base, vec![]).unwrap();
+    s.save("missing", "base", "edit").unwrap();
+    let snap = s.snapshot().unwrap();
+    let p = snap.proposals.iter().find(|p| p.kind != "target").unwrap();
+    s.review_repository(&p.id, "accept", Some("private local selection"))
+        .unwrap();
+    assert!(permit(&dir).unwrap().is_none());
+}
+#[test]
+fn review_stale_merge_permit_regenerates_a_reviewable_conflict() {
+    let (_tmp, base, dir, ours, theirs) = diverged_review_fixture();
+    let mut s = ProfileService::new(base, vec![]).unwrap();
+    s.save("missing", "reviewed", "edit").unwrap();
+    approve_merge(&dir, &ours, &theirs, &s.active().unwrap().revision).unwrap();
+    let rev = s.active().unwrap().revision;
+    s.save(&rev, "new local main", "edit").unwrap();
+    let snap = s.snapshot().unwrap();
+    assert!(snap.repository.error.is_none());
+    assert!(snap.repository.conflict);
+    assert!(!snap.proposals.is_empty());
+}
+
+#[test]
+fn review_interrupted_first_publication_can_be_previewed_and_completed_again() {
+    let (_tmp, base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    git_backup::configure_device_identity(&dir, "test").unwrap();
+    let mut s = ProfileService::new(base.clone(), vec![]).unwrap();
+    s.save("missing", "approved text", "edit").unwrap();
+    let preview = s.publication_preview().unwrap();
+    s.store.target("pending-publication", &preview.id).unwrap();
+    approved_export(&base, &dir, &preview.revision).unwrap();
+    fs::remove_file(dir.join(META_PATH)).unwrap();
+    fs::remove_file(dir.join(".skills-manager/protocol.json")).unwrap();
+    drop(s);
+    let mut s = ProfileService::new(base, vec![]).unwrap();
+    let next = s.publication_preview().unwrap();
+    assert_eq!(next.id, preview.id);
+    s.approve_publication(&next.id).unwrap();
+    guard_worktree(&dir).unwrap();
+    assert_eq!(
+        git(&dir, &["show", "HEAD:personal-context/PROFILE.md"]),
+        "approved text"
+    );
+}
+
+#[test]
+fn review_removing_published_profile_keeps_active_and_sticky_protocol_after_confirmation() {
+    let (_tmp, base, dir) = init();
+    fs::write(dir.join(".gitignore"), "").unwrap();
+    commit(&dir, "initial");
+    git_backup::configure_device_identity(&dir, "test").unwrap();
+    let mut s = ProfileService::new(base, vec![]).unwrap();
+    s.save("missing", "keep local", "edit").unwrap();
+    let p = s.publication_preview().unwrap();
+    s.approve_publication(&p.id).unwrap();
+    let p = s.removal_publication_preview().unwrap();
+    assert!(dir.join(PROFILE_PATH).exists());
+    s.approve_publication(&p.id).unwrap();
+    assert!(!dir.join(PROFILE_PATH).exists());
+    assert_eq!(s.active().unwrap().text, "keep local");
+    assert!(enabled_repo(&dir).unwrap());
+    guard_push(&dir).unwrap();
+}

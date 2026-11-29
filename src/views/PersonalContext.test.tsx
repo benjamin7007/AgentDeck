@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, mount } from "../test-utils/mount";
 import { PersonalContext } from "./PersonalContext";
 import { contextDraft, emptyContext, type ContextSnapshot } from "../lib/personalContext";
-const api = vi.hoisted(() => ({ snapshot: vi.fn(), save: vi.fn(), review: vi.fn(), preview: vi.fn(), apply: vi.fn(), history: vi.fn(), restore: vi.fn(), publicationPreview: vi.fn(), publish: vi.fn() }));
+const api = vi.hoisted(() => ({ reviewRepository: vi.fn(), mergePublicationPreview: vi.fn(), snapshot: vi.fn(), save: vi.fn(), review: vi.fn(), preview: vi.fn(), apply: vi.fn(), history: vi.fn(), restore: vi.fn(), publicationPreview: vi.fn(), publish: vi.fn() }));
 vi.mock("../lib/personalContext", async (original) => ({ ...await original<typeof import("../lib/personalContext")>(), personalContextApi: api }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true, invoke: vi.fn() }));
 vi.mock("../lib/tauri", () => ({ gitBackupFetch: vi.fn(), gitBackupSync: vi.fn().mockResolvedValue({}) }));
@@ -58,4 +58,24 @@ it("editing a complete-file preview requires a refreshed preview and another con
   type(data.targets[0].path, "exclusive edited\nmanaged");
   api.preview.mockResolvedValueOnce({ id: "preview2", active_revision: "v1", items: [{ id: "shared", path: data.targets[0].path, agents: data.targets[0].agents, revision: "t1", before_text: "exclusive", after_text: "exclusive edited\nmanaged", shared_content: "saved main", error: null }] });
   await click("personalContext.updatePreview"); expect(api.apply).not.toHaveBeenCalled(); await click("personalContext.confirmDistribution"); expect(api.apply).toHaveBeenCalledWith("preview2");
+});
+it("allows repairing malformed markers through an editable complete-file preview", async () => {
+  data.targets[0].error = "PROFILE_MARKERS: missing end";
+  api.preview.mockResolvedValueOnce({ id: "broken", active_revision: "v1", items: [{ id: "shared", path: data.targets[0].path, agents: data.targets[0].agents, revision: "t1", before_text: "broken marker", after_text: "broken marker", shared_content: "saved main", error: "PROFILE_MARKERS" }] });
+  await render(); const checkbox = node.querySelector('input[type="checkbox"]') as HTMLInputElement; expect(checkbox.disabled).toBe(false);
+  await act(async () => checkbox.click()); await click("personalContext.distribute");
+  const textarea = node.querySelector(`textarea[aria-label="${data.targets[0].path}"]`) as HTMLTextAreaElement; expect(textarea.disabled).toBe(false);
+  type(data.targets[0].path, "repaired full file"); await click("personalContext.updatePreview"); expect(api.apply).not.toHaveBeenCalled();
+});
+it("repository adoption only saves locally and does not confirm a shared merge publication", async () => {
+  data.proposals = [{ id: "repo", kind: "repository", source_id: "repository-state", path: "/fixture/skills/personal-context/PROFILE.md", agents: [], source_revision: "tip", active_revision: "v1", base_content: "base", source_content: "incoming", proposed_content: "incoming", error: null }];
+  api.reviewRepository = vi.fn().mockResolvedValue({ ...data, content: "private local", revision: "v2", proposals: [] });
+  await render(); await click("personalContext.review"); type("personalContext.reviewEditor", "private local"); await click("personalContext.accept");
+  expect(api.reviewRepository).toHaveBeenCalledWith("repo", "accept", "private local"); expect(api.publish).not.toHaveBeenCalled();
+});
+it("previews shared merge publication separately with final text and destination", async () => {
+  data.repository = { ...data.repository, is_repo: true, remote_url: "https://example.test/backup.git", conflict: true };
+  api.mergePublicationPreview = vi.fn().mockResolvedValue({ id: "merge-preview", purpose: "merge", after_text: "saved main", before_text: "remote version", remote_url: data.repository.remote_url, first_publication: false });
+  await render(); await click("personalContext.resolvePreview"); expect(api.publish).not.toHaveBeenCalled(); expect(node.textContent).toContain("https://example.test/backup.git"); expect(node.textContent).toContain("saved main");
+  api.publish.mockResolvedValue(data); await click("personalContext.confirmPublish"); expect(api.publish).toHaveBeenCalledWith("merge-preview");
 });

@@ -281,3 +281,87 @@ fn target_backups_restore_the_complete_original_after_preview_and_revision_check
     assert_eq!(fs::read_to_string(path).unwrap(), original);
     assert_eq!(s.active().unwrap().text, "shared");
 }
+
+#[test]
+fn review_exclusive_only_change_never_rolls_back_a_newer_main_context() {
+    let (_tmp, base, targets) = fixture();
+    let path = targets[0].path();
+    let mut s = ProfileService::new(base, targets).unwrap();
+    initial_distribution(&mut s);
+    let rev = s.active().unwrap().revision;
+    s.save(&rev, "newer main", "edit").unwrap();
+    fs::write(
+        &path,
+        fs::read_to_string(&path)
+            .unwrap()
+            .replace("Only this agent", "Only this agent changed"),
+    )
+    .unwrap();
+    let snap = s.snapshot().unwrap();
+    assert_eq!(snap.proposals[0].proposed_content, "newer main");
+    assert!(snap.targets[0].changed);
+}
+#[test]
+fn review_preview_rejects_silent_recreation_of_removed_managed_markers() {
+    let (_tmp, base, targets) = fixture();
+    let path = targets[0].path();
+    let mut s = ProfileService::new(base, targets).unwrap();
+    let id = initial_distribution(&mut s);
+    fs::write(&path, "markers removed by agent").unwrap();
+    let target = s.target(&id).unwrap();
+    let mut edit = TargetEdit::normal(&id, &target.revision);
+    edit.replace_external = true;
+    assert!(s.preview(vec![edit.clone()]).unwrap().items[0]
+        .error
+        .is_some());
+    edit.content = Some(render_target("markers removed by agent", "shared").unwrap());
+    assert!(s.preview(vec![edit]).unwrap().items[0].error.is_none());
+}
+#[test]
+fn review_dom_normalized_preview_preserves_unedited_mixed_line_endings() {
+    let (_tmp, base, targets) = fixture();
+    let path = targets[0].path();
+    fs::write(&path, "prefix\r\nexclusive\nsuffix\r\n").unwrap();
+    let mut s = ProfileService::new(base, targets).unwrap();
+    initial_distribution(&mut s);
+    let target = s.snapshot().unwrap().targets.remove(0);
+    let full = fs::read_to_string(&path).unwrap();
+    let draft = full
+        .replace("\r\n", "\n")
+        .replace("exclusive", "exclusive edited");
+    let mut edit = TargetEdit::normal(&target.id, &target.revision);
+    edit.content = Some(draft);
+    let preview = s.preview(vec![edit]).unwrap();
+    assert!(preview.items[0].error.is_none());
+    assert!(s.apply(&preview.id).unwrap()[0].error.is_none());
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        full.replace("exclusive", "exclusive edited")
+    );
+}
+
+#[test]
+fn review_detach_keeps_file_and_unlink_requires_preview_preserving_exclusive_text() {
+    let (_tmp, base, targets) = fixture();
+    let path = targets[0].path();
+    let mut s = ProfileService::new(base, targets).unwrap();
+    let id = initial_distribution(&mut s);
+    let target = s.target(&id).unwrap();
+    let before = target.content.clone();
+    s.detach_target(&id, &target.revision).unwrap();
+    assert!(!s.target(&id).unwrap().linked);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let p = s
+        .preview(vec![TargetEdit::normal(&id, &target.revision)])
+        .unwrap();
+    s.apply(&p.id).unwrap();
+    let p = s.preview_unlink(&id).unwrap();
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains(super::model::BEGIN));
+    assert!(s.apply(&p.id).unwrap()[0].error.is_none());
+    assert!(!s.target(&id).unwrap().linked);
+    let after = fs::read_to_string(path).unwrap();
+    assert!(after.contains("Only this agent"));
+    assert!(!after.contains(super::model::BEGIN));
+}

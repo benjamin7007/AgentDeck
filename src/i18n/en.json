@@ -1329,7 +1329,7 @@
     "noBackup": "Connect a Skill backup repository first",
     "publicationMatches": "Main context matches the repository version",
     "publicationDiffers": "Main context is unpublished or differs from the repository",
-    "repoConflict": "Both repositories changed context. Review the final version before continuing the shared repository sync.",
+    "repoConflict": "Repository context needs manual review. Separately preview and confirm publication of the final text before continuing shared branch sync.",
     "fetch": "Fetch remote status",
     "publishPreview": "Preview publication",
     "resume": "Continue reviewed repository sync",
@@ -1337,7 +1337,7 @@
     "targets": "Global agent files",
     "targetsHint": "Each physical file appears once. Distribution preserves content outside the managed block.",
     "distribute": "Preview distribution",
-    "targetChanged": "File changes detected; review required",
+    "targetChanged": "Main context or target changed; inspect or distribute",
     "targetLinked": "Distribution baseline established",
     "targetUnlinked": "Existing file, not yet linked",
     "targetMissing": "File will be created on distribution",
@@ -1371,6 +1371,17 @@
     "discard": "Discard this draft",
     "targetBackups": "Original file backups",
     "targetRestore": "Preview original file restore",
-    "targetRestoreHint": "This restores the entire original file and backs up the current version first. Review the complete diff before confirming. Main context stays unchanged."
+    "targetRestoreHint": "This restores the entire original file and backs up the current version first. Review the complete diff before confirming. Main context stays unchanged.",
+    "resolvePreview": "Preview shared conflict resolution and publication",
+    "mergePublicationHint": "This is a separate upload confirmation. It publishes the final text below to resolve the shared repository conflict. Approving local adoption alone does not authorize this upload.",
+    "removePublished": "Preview removal from repository",
+    "removePublicationHint": "Confirmation removes the shared context and metadata from Git and syncs remotely. Local main context, agent files and Git history are retained; protocol stays at v3.",
+    "confirmRemoval": "Confirm removal and sync",
+    "detach": "Unlink, keep file",
+    "unlink": "Preview managed block removal",
+    "unlinkHint": "Remove only the managed block and unlink this target, preserving exclusive text. The current file is backed up first.",
+    "baseToIncoming": "Common baseline versus incoming source",
+    "localRepository": "View local repository version",
+    "fullPublishedText": "View complete text to publish"
   }
 }

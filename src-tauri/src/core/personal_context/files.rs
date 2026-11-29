@@ -236,6 +236,10 @@ fn checked(path: &Path, create: bool) -> Result<Vec<File>> {
             bail!("PROFILE_UNSAFE_PATH");
         }
         current.push(component);
+        #[cfg(windows)]
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         if create && !current.exists() {
             std::fs::create_dir(&current)?;
         }
@@ -356,6 +360,36 @@ pub fn ensure_directory(path: &Path) -> Result<()> {
     #[cfg(not(unix))]
     {
         checked(&path.join(".directory-check"), true)?;
+    }
+    Ok(())
+}
+
+/// Remove only the checked directory entry; never follow a final link.
+pub fn remove(path: &Path, expected: &str) -> Result<()> {
+    let current = read(path)?;
+    if current.revision != expected {
+        bail!("PROFILE_CONFLICT: file changed before removal");
+    }
+    if current.metadata.is_none() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        let held = parent(path, false)?;
+        let fresh = read(path)?;
+        if fresh.revision != expected {
+            bail!("PROFILE_CONFLICT: file changed before removal");
+        }
+        rustix::fs::unlinkat(&held.directory, &held.leaf, rustix::fs::AtFlags::empty())?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _parents = checked(path, false)?;
+        let fresh = read(path)?;
+        if fresh.revision != expected {
+            bail!("PROFILE_CONFLICT: file changed before removal");
+        }
+        std::fs::remove_file(path)?;
     }
     Ok(())
 }

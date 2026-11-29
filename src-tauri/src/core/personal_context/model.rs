@@ -168,3 +168,113 @@ mod tests {
         }
     }
 }
+
+/// Textareas normalize CRLF. Map unchanged logical lines back to their exact
+/// source spans; changed lines inherit the nearest source newline convention.
+pub fn reconcile_editor(original: &str, edited: &str) -> Result<String> {
+    validate_text(edited)?;
+    fn lines(text: &str) -> Vec<(&str, &str)> {
+        text.split_inclusive('\n')
+            .map(|line| {
+                if let Some(s) = line.strip_suffix("\r\n") {
+                    (s, "\r\n")
+                } else if let Some(s) = line.strip_suffix('\n') {
+                    (s, "\n")
+                } else {
+                    (line, "")
+                }
+            })
+            .collect()
+    }
+    let old = lines(original);
+    let new = lines(edited);
+    let mut prefix = 0;
+    while prefix < old.len().min(new.len())
+        && old[prefix].0 == new[prefix].0
+        && old[prefix].1.is_empty() == new[prefix].1.is_empty()
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix
+        < old
+            .len()
+            .saturating_sub(prefix)
+            .min(new.len().saturating_sub(prefix))
+        && old[old.len() - 1 - suffix].0 == new[new.len() - 1 - suffix].0
+        && old[old.len() - 1 - suffix].1.is_empty() == new[new.len() - 1 - suffix].1.is_empty()
+    {
+        suffix += 1;
+    }
+    let a = &old[prefix..old.len() - suffix];
+    let b = &new[prefix..new.len() - suffix];
+    if a.len().saturating_mul(b.len()) > 2_000_000 {
+        bail!("PROFILE_PREVIEW_COMPLEX: edit a smaller section to preserve original line endings");
+    }
+    let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            dp[i][j] = if a[i].0 == b[j].0 {
+                1 + dp[i + 1][j + 1]
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let default = old
+        .iter()
+        .find(|(_, e)| !e.is_empty())
+        .map(|(_, e)| *e)
+        .unwrap_or("\n");
+    let mut result = String::new();
+    for (s, e) in &old[..prefix] {
+        result.push_str(s);
+        result.push_str(e);
+    }
+    let (mut i, mut j) = (0, 0);
+    while j < b.len() {
+        if i < a.len() && a[i].0 == b[j].0 {
+            result.push_str(a[i].0);
+            result.push_str(if b[j].1.is_empty() {
+                ""
+            } else if a[i].1.is_empty() {
+                default
+            } else {
+                a[i].1
+            });
+            i += 1;
+            j += 1;
+        } else if i < a.len() && dp[i + 1][j] > dp[i][j + 1] {
+            i += 1;
+        } else {
+            result.push_str(b[j].0);
+            let e = if b[j].1.is_empty() {
+                ""
+            } else {
+                a.get(i)
+                    .map(|(_, e)| *e)
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or(default)
+            };
+            result.push_str(e);
+            j += 1;
+        }
+    }
+    for (s, e) in &old[old.len() - suffix..] {
+        result.push_str(s);
+        result.push_str(e);
+    }
+    validate_text(&result)?;
+    Ok(result)
+}
+
+pub fn remove_managed(original: &str) -> Result<String> {
+    match block_range(original)? {
+        Some((start, _, end)) => Ok(format!(
+            "{}{}",
+            &original[..start],
+            &original[end + END.len()..]
+        )),
+        None => bail!("PROFILE_MARKERS: no managed block to remove"),
+    }
+}

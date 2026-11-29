@@ -1329,7 +1329,7 @@
     "noBackup": "尚未连接 Skill 备份仓库",
     "publicationMatches": "本地主档与仓库版本一致",
     "publicationDiffers": "本地主档尚未发布，或与仓库版本不同",
-    "repoConflict": "双方均修改了仓库背景，审核并确认最终版本后才能继续整个仓库同步。",
+    "repoConflict": "仓库背景需要人工处理。审阅后，单独预览并确认最终正文的远程发布，才能继续共享分支同步。",
     "fetch": "获取远程状态",
     "publishPreview": "预览远程发布",
     "resume": "继续已审核的仓库同步",
@@ -1337,7 +1337,7 @@
     "targets": "智能体全局文件",
     "targetsHint": "同一物理文件只列一次。分发保留托管区块之外的原有内容。",
     "distribute": "预览分发",
-    "targetChanged": "检测到文件改动，等待审核",
+    "targetChanged": "主档或目标文件有更新，待检查或分发",
     "targetLinked": "已建立同步基线",
     "targetUnlinked": "已有文件，尚未分发",
     "targetMissing": "文件不存在，分发时创建",
@@ -1371,6 +1371,17 @@
     "discard": "丢弃此草稿",
     "targetBackups": "原文件备份",
     "targetRestore": "预览恢复原文件",
-    "targetRestoreHint": "此操作恢复整个原文件，当前文件会先备份。请对照完整差异后确认；不修改主档。"
+    "targetRestoreHint": "此操作恢复整个原文件，当前文件会先备份。请对照完整差异后确认；不修改主档。",
+    "resolvePreview": "预览仓库冲突处理与发布",
+    "mergePublicationHint": "这是一次独立的上传确认。确认后，以以下最终正文解决共享仓库冲突并同步远程；审核合入本地主档本身不会授权此操作。",
+    "removePublished": "预览移除仓库背景",
+    "removePublicationHint": "确认后，从共享 Git 仓库移除背景正文和元数据，并同步远程。保留本地主档、智能体文件及 Git 历史，仓库协议仍为 v3。",
+    "confirmRemoval": "确认移除仓库背景并同步",
+    "detach": "解除关联，保留文件",
+    "unlink": "预览移除托管区块",
+    "unlinkHint": "只移除当前文件中的托管区块并解除关联，保留区外文字；原文件会先备份。",
+    "baseToIncoming": "共同基线与来源版本的差异",
+    "localRepository": "查看本地仓库版本",
+    "fullPublishedText": "查看将发布的完整正文"
   }
 }

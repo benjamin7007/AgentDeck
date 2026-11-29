@@ -588,7 +588,13 @@ pub(crate) fn push_unlocked(skills_dir: &Path) -> Result<()> {
     // Push branch first; if no upstream, set it. (reviewer point 3: only
     // retry with `-u` when no upstream is configured — an auth/network
     // failure with an existing upstream must surface, not re-push.)
-    let result = run_git_env(skills_dir, &["push"], &env);
+    let profile_enabled = crate::core::personal_context::repository::enabled_repo(skills_dir)?;
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    let result = if profile_enabled {
+        run_git_env(skills_dir, &["push", "-u", "origin", &refspec], &env)
+    } else {
+        run_git_env(skills_dir, &["push"], &env)
+    };
     if result.is_err() {
         if run_git(skills_dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_err() {
             log::info!("git push: no upstream tracking, retrying with -u origin {branch}");
@@ -753,6 +759,18 @@ pub(crate) fn fetch_branch(skills_dir: &Path, branch: &str) -> Result<()> {
 pub(crate) fn merge_branch_system(skills_dir: &Path, branch: &str) -> Result<()> {
     if crate::core::personal_context::repository::enabled_repo(skills_dir)? {
         anyhow::bail!("PROFILE_PROTOCOL: legacy line merge is disabled for profile repositories");
+    }
+    let repo = git2::Repository::open(skills_dir)?;
+    let incoming = repo
+        .find_reference(&format!("refs/remotes/origin/{branch}"))?
+        .peel_to_tree()?;
+    crate::core::personal_context::repository::read_tree(&repo, &incoming)?;
+    if crate::core::personal_context::repository::enabled(
+        crate::core::personal_context::repository::tree_protocol(&repo, &incoming)?.as_ref(),
+    ) {
+        anyhow::bail!(
+            "PROFILE_PROTOCOL: remote context requires object merge; disable legacy system merge"
+        );
     }
     let message = protocol::app_commit_message("sync: merge remote skill changes (line merge)");
     if let Err(e) = run_git(
@@ -993,6 +1011,7 @@ pub(crate) fn reclone_from_remote_unlocked(
         });
     }
 
+    crate::core::personal_context::repository::guard_worktree(skills_dir)?;
     log::info!("git reclone: re-cloning from remote, preserving local skills");
     let git_backup = unused_sibling(skills_dir, "skills-git-recovery");
     std::fs::rename(&git_dir, &git_backup)
@@ -1833,7 +1852,7 @@ where
     f()
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
     run_git_env(dir, args, &[])
 }
 

@@ -66,6 +66,8 @@ pub struct Proposal {
     pub source_revision: String,
     pub active_revision: String,
     pub base_content: String,
+    #[serde(default)]
+    pub local_content: Option<String>,
     pub source_content: String,
     pub proposed_content: String,
     pub error: Option<String>,
@@ -102,6 +104,8 @@ impl TargetEdit {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preview {
+    #[serde(default)]
+    pub action: String,
     pub id: String,
     pub active_revision: String,
     pub items: Vec<PreviewItem>,
@@ -166,6 +170,7 @@ pub struct ProfileService {
     pub(crate) base: PathBuf,
     definitions: BTreeMap<String, TargetDefinition>,
     pub(crate) store: Store,
+    pub(crate) repository_readable: bool,
     _lock: File,
 }
 impl Drop for ProfileService {
@@ -225,6 +230,7 @@ impl ProfileService {
             definitions,
             store,
             _lock: lock,
+            repository_readable: true,
         };
         service.recover()?;
         Ok(service)
@@ -267,9 +273,10 @@ impl ProfileService {
                     Ok(body) => target.shared_content = body,
                     Err(error) => target.error = Some(error.to_string()),
                 };
-                target.changed = state
-                    .as_ref()
-                    .is_some_and(|s| s.last_revision != target.revision);
+                target.changed = state.as_ref().is_some_and(|s| {
+                    s.last_revision != target.revision
+                        || self.active().is_ok_and(|a| s.last_shared != a.text)
+                });
             }
             Err(error) => target.error = Some(error.to_string()),
         }
@@ -299,11 +306,18 @@ impl ProfileService {
                         source_revision: target.revision.clone(),
                         active_revision: active.revision.clone(),
                         base_content: state.last_full,
+                        local_content: None,
                         source_content: target.content.clone(),
-                        proposed_content: target
-                            .shared_content
-                            .clone()
-                            .unwrap_or_else(|| active.text.clone()),
+                        proposed_content: if target.shared_content.as_deref()
+                            == Some(state.last_shared.as_str())
+                        {
+                            active.text.clone()
+                        } else {
+                            target
+                                .shared_content
+                                .clone()
+                                .unwrap_or_else(|| active.text.clone())
+                        },
                         error: target.error.clone(),
                         repository_data: None,
                     };
@@ -313,7 +327,7 @@ impl ProfileService {
             }
             targets.push(target);
         }
-        let repository = self.repository_info().unwrap_or_else(|error| {
+        let repository = (if self.repository_readable { self.repository_info() } else { Err(anyhow::anyhow!("PROFILE_REPOSITORY_BUSY: local operations remain available; refresh repository status after backup finishes")) }).unwrap_or_else(|error| {
             super::repository_service::RepositoryInfo {
                 error: Some(error.to_string()),
                 ..Default::default()
@@ -391,6 +405,8 @@ impl ProfileService {
         if op.kind == "active" {
             self.store.conn.execute("INSERT OR IGNORE INTO history(operation_id,action,before_text,after_text,source,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![op.id,op.action,op.before,op.after,op.source,chrono::Utc::now().timestamp_millis()])?;
             self.store.conn.execute("DELETE FROM history WHERE id NOT IN(SELECT id FROM history ORDER BY id DESC LIMIT 100)",[])?;
+        } else if op.kind == "detach" {
+            self.detach_state(&op.target_id)?;
         } else if op.kind == "target" {
             let state = TargetState {
                 last_revision: digest(op.after.as_bytes()),
@@ -500,8 +516,20 @@ impl ProfileService {
                     bail!("PROFILE_REVIEW_REQUIRED: review target changes before replacement");
                 }
                 let rendered = match edit.content {
-                    Some(ref content) => content.clone(),
-                    None => render_target(&target.content, &active.text)?,
+                    Some(ref content) => super::model::reconcile_editor(
+                        &render_target(&target.content, &active.text)
+                            .unwrap_or_else(|_| target.content.clone()),
+                        content,
+                    )?,
+                    None => {
+                        if target.exists
+                            && self.target_state(&edit.id)?.is_some()
+                            && managed_body(&target.content)?.is_none()
+                        {
+                            bail!("PROFILE_MARKERS: managed block was removed; explicitly repair the complete preview");
+                        }
+                        render_target(&target.content, &active.text)?
+                    }
                 };
                 if managed_body(&rendered)?.as_deref() != Some(active.text.as_str()) {
                     bail!("PROFILE_MARKERS: preview must contain exactly the current main context");
@@ -527,6 +555,7 @@ impl ProfileService {
             bail!("PROFILE_TARGET: select at least one target");
         }
         let preview = Preview {
+            action: "distribute".into(),
             id: uuid::Uuid::new_v4().to_string(),
             active_revision: active.revision,
             items,
@@ -566,7 +595,12 @@ impl ProfileService {
                 }
                 let op = Operation {
                     id: uuid::Uuid::new_v4().to_string(),
-                    kind: "target".into(),
+                    kind: if preview.action == "detach" {
+                        "detach"
+                    } else {
+                        "target"
+                    }
+                    .into(),
                     target_id: item.id.clone(),
                     before: before.text,
                     after: item.after_text.clone(),
@@ -598,6 +632,51 @@ impl ProfileService {
         }
         Ok(results)
     }
+    fn detach_state(&mut self, id: &str) -> Result<()> {
+        let pending = self.store.pending::<Proposal>("proposals")?;
+        let tx = self.store.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM targets WHERE id=?1", [id])?;
+        for p in pending {
+            if p.kind == "target" && p.source_id == id {
+                tx.execute("UPDATE proposals SET status='detached' WHERE id=?1", [p.id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn detach_target(&mut self, id: &str, expected: &str) -> Result<()> {
+        if self.target(id)?.revision != expected {
+            bail!("PROFILE_CONFLICT: target changed before detaching");
+        }
+        self.detach_state(id)
+    }
+    pub fn preview_unlink(&mut self, id: &str) -> Result<Preview> {
+        let target = self.target(id)?;
+        if target.revision == "unavailable" {
+            bail!("PROFILE_UNSAFE_PATH");
+        }
+        let after = super::model::remove_managed(&target.content)?;
+        let preview = Preview {
+            action: "detach".into(),
+            id: uuid::Uuid::new_v4().to_string(),
+            active_revision: self.active()?.revision,
+            items: vec![PreviewItem {
+                id: target.id,
+                agents: target.agents,
+                path: target.path,
+                revision: target.revision,
+                before_text: target.content,
+                after_text: after,
+                shared_content: String::new(),
+                error: None,
+            }],
+        };
+        self.store.conn.execute(
+            "INSERT INTO previews(id,payload) VALUES(?1,?2)",
+            params![preview.id, serde_json::to_string(&preview)?],
+        )?;
+        Ok(preview)
+    }
     pub fn target_backups(&self) -> Result<Vec<TargetBackup>> {
         let mut stmt = self
             .store
@@ -609,7 +688,7 @@ impl ProfileService {
         let mut result = Vec::new();
         for (raw, status) in rows {
             let op: Operation = serde_json::from_str(&raw)?;
-            if op.kind == "target" {
+            if op.kind == "target" || op.kind == "detach" {
                 result.push(TargetBackup {
                     id: op.id,
                     target_id: op.target_id,
@@ -635,6 +714,7 @@ impl ProfileService {
             bail!("PROFILE_UNSAFE_PATH: target cannot be read");
         }
         let preview = Preview {
+            action: "distribute".into(),
             id: uuid::Uuid::new_v4().to_string(),
             active_revision: self.active()?.revision,
             items: vec![PreviewItem {

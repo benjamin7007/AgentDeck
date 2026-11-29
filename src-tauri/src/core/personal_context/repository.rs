@@ -156,10 +156,36 @@ pub fn manifest_bytes(text: &str) -> Result<Vec<u8>> {
     bytes.push(b'\n');
     Ok(bytes)
 }
+fn legacy_profile_skill(repo: &Repository, tree: &Tree) -> bool {
+    let Ok(folder) = tree.get_path(Path::new("personal-context")) else {
+        return false;
+    };
+    let Ok(folder) = repo.find_tree(folder.id()) else {
+        return false;
+    };
+    if folder.get_name("SKILL.md").is_none() && folder.get_name("skill.md").is_none() {
+        return false;
+    }
+    let Ok(meta) = tree.get_path(Path::new(".skills-manager/skills")) else {
+        return false;
+    };
+    let Ok(meta) = repo.find_tree(meta.id()) else {
+        return false;
+    };
+    meta.iter().any(|entry| {
+        repo.find_blob(entry.id())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b.content()).ok())
+            .is_some_and(|v| v.get("path").and_then(|p| p.as_str()) == Some("personal-context"))
+    })
+}
 pub fn read_tree(repo: &Repository, tree: &Tree) -> Result<Option<ProfileObject>> {
     let capability = tree_protocol(repo, tree)?;
     let metadata = blob(repo, tree, META_PATH)?;
     if metadata.is_none() && !enabled(capability.as_ref()) {
+        if blob(repo, tree, PROFILE_PATH)?.is_some() && !legacy_profile_skill(repo, tree) {
+            bail!("PROFILE_REVIEW_REQUIRED: reserved profile content has no publication manifest");
+        }
         return Ok(None);
     }
     if !enabled(capability.as_ref()) || capability.as_ref().is_some_and(|p| p.merge_protocol < 3) {
@@ -234,7 +260,8 @@ fn working_object(path: &Path) -> Result<Option<String>> {
     if content.metadata.is_none() || metadata.metadata.is_none() {
         bail!("PROFILE_REPOSITORY_INVALID: profile content/metadata pair incomplete");
     }
-    let hash = validate(&content.text, metadata.text.as_bytes())?;
+    let canonical = content.text.replace("\r\n", "\n");
+    let hash = validate(&canonical, metadata.text.as_bytes())?;
     let names =
         std::fs::read_dir(root.join("personal-context"))?.collect::<std::io::Result<Vec<_>>>()?;
     if names.len() != 1 || names[0].file_name() != "PROFILE.md" {
@@ -287,7 +314,7 @@ fn backup_unreviewed(path: &Path) -> Result<()> {
 }
 pub fn guard_worktree(path: &Path) -> Result<()> {
     if !path.join(".git").exists() {
-        if path.join(META_PATH).exists() {
+        if path.join(META_PATH).exists() || path.join(PROFILE_PATH).exists() {
             bail!("PROFILE_REVIEW_REQUIRED: configure backup before publishing context");
         }
         return Ok(());
@@ -297,7 +324,14 @@ pub fn guard_worktree(path: &Path) -> Result<()> {
     let original = object_at(&repo, &h)?;
     let active = enabled_repo(path)?;
     if !active && !path.join(META_PATH).exists() {
-        return Ok(());
+        let legacy = repo
+            .head()
+            .and_then(|h| h.peel_to_tree())
+            .ok()
+            .is_some_and(|t| legacy_profile_skill(&repo, &t));
+        if !path.join(PROFILE_PATH).exists() || legacy {
+            return Ok(());
+        }
     }
     let result = (|| -> Result<()> {
         let working = working_object(path)?;
@@ -341,6 +375,7 @@ pub fn approved_export(base: &Path, path: &Path, expected: &str) -> Result<()> {
         profile_hash: digest(body.as_bytes()),
         purpose: "publish".into(),
     };
+    bind_transport(path)?;
     write_permit(path, &value)?;
     let root = canonical_repo(path)?;
     for (relative, text) in [
@@ -401,8 +436,8 @@ pub fn guard_push(path: &Path) -> Result<()> {
     if h.is_empty() {
         return Ok(());
     }
-    if !enabled_repo(path)? {
-        return Ok(());
+    if enabled_repo(path)? {
+        guard_transport(path)?;
     }
     let mut walk = repo.revwalk()?;
     walk.push(Oid::from_str(&h)?)?;
@@ -571,4 +606,95 @@ pub fn validate_tip(path: &Path) -> Result<()> {
         read_tree(&repo, &tree)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TransportBinding {
+    pub repository: String,
+    pub fingerprint: String,
+}
+/// The app always transports a profile on origin's same-named branch. Reject
+/// hidden/multiple push destinations; the displayed remote must be the recipient.
+pub fn transport_fingerprint(path: &Path) -> Result<String> {
+    let fetch = crate::core::git_backup::run_git(path, &["remote", "get-url", "origin"])?;
+    let push = crate::core::git_backup::run_git(
+        path,
+        &["remote", "get-url", "--push", "--all", "origin"],
+    )?;
+    let destinations: Vec<_> = push.lines().collect();
+    if destinations.len() != 1 || destinations[0] != fetch.trim() {
+        bail!("PROFILE_DESTINATION: context publication requires one push URL matching the displayed origin URL");
+    }
+    let branch = crate::core::git_backup::run_git(path, &["symbolic-ref", "--short", "HEAD"])?;
+    Ok(digest(
+        format!(
+            "{}:{}:refs/heads/{}",
+            canonical_repo(path)?.display(),
+            push.trim(),
+            branch.trim()
+        )
+        .as_bytes(),
+    ))
+}
+pub fn bind_transport(path: &Path) -> Result<()> {
+    let value = TransportBinding {
+        repository: canonical_repo(path)?.to_string_lossy().into_owned(),
+        fingerprint: transport_fingerprint(path)?,
+    };
+    let dest = state_root(path).join("repository-transport.json");
+    let current = files::read(&dest)?;
+    files::replace(&dest, &current.revision, &serde_json::to_string(&value)?)
+}
+pub fn guard_transport(path: &Path) -> Result<()> {
+    let current = transport_fingerprint(path)?;
+    let record = files::read(&state_root(path).join("repository-transport.json"))?;
+    if record.metadata.is_none() {
+        return bind_transport(path);
+    }
+    let binding: TransportBinding = serde_json::from_str(&record.text)?;
+    if binding.repository != canonical_repo(path)?.to_string_lossy()
+        || binding.fingerprint != current
+    {
+        bail!("PROFILE_DESTINATION: backup destination or branch changed; preview publication again before uploading context");
+    }
+    Ok(())
+}
+
+pub fn expire_merge_permit(path: &Path) -> Result<()> {
+    if let Some(mut value) = permit(path)? {
+        if value.purpose == "merge" {
+            value.purpose = "expired".into();
+            write_permit(path, &value)?;
+        }
+    }
+    Ok(())
+}
+pub fn approved_remove(path: &Path, active_revision: &str) -> Result<()> {
+    let repo = Repository::open(path)?;
+    let resuming =
+        permit(path)?.filter(|p| p.purpose == "remove" && p.active_revision == active_revision);
+    if let Some(value) = resuming {
+        valid_permit(path, &repo, &value, "absent")?;
+    } else {
+        guard_worktree(path)?;
+    }
+    bind_transport(path)?;
+    write_permit(
+        path,
+        &Permit {
+            repository: canonical_repo(path)?.to_string_lossy().into_owned(),
+            head: head(&repo),
+            remote_head: remote_head(&repo),
+            active_revision: active_revision.into(),
+            profile_hash: "absent".into(),
+            purpose: "remove".into(),
+        },
+    )?;
+    let root = canonical_repo(path)?;
+    for name in [PROFILE_PATH, META_PATH] {
+        let dest = root.join(name);
+        let before = files::read(&dest)?;
+        files::remove(&dest, &before.revision)?;
+    }
+    protocol::ensure_protocol_file(path)
 }
